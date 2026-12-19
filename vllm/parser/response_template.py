@@ -29,6 +29,7 @@ from vllm.parser.chat_parsing.response_templates import (
     ResponseTemplate,
     load_response_template,
 )
+from vllm.parser.params import ParserParams
 from vllm.parser.response_template_grammar import message_start_anchors
 from vllm.parser.utils import get_parser_chat_params
 from vllm.reasoning.abs_reasoning_parsers import ReasoningParser
@@ -43,7 +44,6 @@ if TYPE_CHECKING:
     from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
     from vllm.renderers.params import ChatParams
     from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 logger = init_logger(__name__)
 
@@ -361,8 +361,10 @@ class ResponseTemplateReasoningParser(ReasoningParser):
         **kwargs,
     ) -> None:
         super().__init__(tokenizer, *args, **kwargs)
-        self.response_template = _serving_template(tokenizer, response_template)
         self.chat_params = get_parser_chat_params(chat_params, kwargs)
+        if isinstance(chat_params, ParserParams):
+            response_template = chat_params.response_template
+        self.response_template = _serving_template(tokenizer, response_template)
         self._thinking_disabled = not self.chat_params.chat_template_kwargs.get(
             "enable_thinking", True
         )
@@ -637,22 +639,14 @@ class ResponseTemplateParser(Parser):
     always_adjust_request = True
     _enable_auto_tools = False
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        *,
-        response_template: dict[str, Any] | None = None,
-        enable_auto_tools: bool | None = None,
-        **kwargs,
-    ) -> None:
-        self.response_template = _serving_template(tokenizer, response_template)
-        super().__init__(
-            tokenizer, tools, response_template=response_template, **kwargs
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        self.response_template = _serving_template(
+            tokenizer, parser_params.response_template
         )
-        if enable_auto_tools is not None:
-            self._enable_auto_tools = enable_auto_tools
-        self._tools = _as_tool_dicts(tools)
+        super().__init__(tokenizer, parser_params)
+        if parser_params.enable_auto_tools is not None:
+            self._enable_auto_tools = parser_params.enable_auto_tools
+        self._tools = _as_tool_dicts(parser_params.tools)
         self._prompt_token_ids: list[int] | None = None
         self._prefix = ""
         self._stream: _ResponseStream | None = None

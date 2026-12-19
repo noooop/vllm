@@ -19,6 +19,8 @@ import json
 
 import regex as re
 
+from vllm.tokenizers import TokenizerLike
+from vllm.parser.params import ParserParams
 from vllm.parser.engine.events import EventType
 from vllm.parser.engine.parser_engine import ParserEngine
 from vllm.parser.engine.parser_engine_config import (
@@ -250,9 +252,11 @@ def minimax_m2_config() -> ParserEngineConfig:
 class MinimaxM2Parser(ParserEngine):
     """MiniMax M2 parser backed by the declarative parser engine."""
 
-    def __init__(self, tokenizer, tools=None, **kwargs) -> None:
-        kwargs.setdefault("parser_engine_config", minimax_m2_config())
-        super().__init__(tokenizer, tools, **kwargs)
+    def _build_config(self) -> ParserEngineConfig:
+        return minimax_m2_config()
+
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         self._think_end_token_id = self.vocab.get(THINK_END)
 
     def extract_content_ids(self, input_ids: list[int]) -> list[int]:

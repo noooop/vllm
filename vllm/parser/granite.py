@@ -18,7 +18,6 @@ out of each `{"name":..,"arguments":{..}}` element. Granite has no reasoning.
 from __future__ import annotations
 
 import functools
-from typing import TYPE_CHECKING
 
 from vllm.parser.engine.parser_engine import ParserEngine
 from vllm.parser.engine.parser_engine_config import (
@@ -29,9 +28,6 @@ from vllm.parser.engine.parser_engine_config import (
 )
 from vllm.parser.utils import extract_json_member_object
 
-if TYPE_CHECKING:
-    from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 TOOL_TOKEN = "<|tool_call|>"  # granite 3.0 (single special token)
 TOOL_STRING = "<tool_call>"  # granite 3.1 (plain text)
@@ -79,11 +75,5 @@ def granite_config() -> ParserEngineConfig:
 class GraniteParser(ParserEngine):
     CONFIG_NAME = "granite"
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        kwargs.setdefault("parser_engine_config", granite_config())
-        super().__init__(tokenizer, tools, **kwargs)
+    def _build_config(self) -> ParserEngineConfig:
+        return granite_config()

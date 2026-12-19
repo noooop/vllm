@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 import regex as re
 
+from vllm.parser.params import ParserParams
 from vllm.parser.engine.events import EventType
 from vllm.parser.engine.parser_engine import ParserEngine
 from vllm.parser.engine.parser_engine_config import (
@@ -349,30 +350,22 @@ class Qwen3Parser(ParserEngine):
     TOOL_END = TOOL_CALL_END
     TURN_BOUNDARIES: frozenset[str] = CHATML_TURN_BOUNDARIES
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
+    def _build_config(self) -> ParserEngineConfig:
+        chat_kwargs = self.parser_params.chat_template_kwargs
         thinking = chat_kwargs.get("enable_thinking", True)
-        if "parser_engine_config" not in kwargs:
-            kwargs["parser_engine_config"] = qwen3_config(
-                thinking=thinking,
-                name=self.CONFIG_NAME,
-                think_start=self.THINK_START,
-                think_end=self.THINK_END,
-                tool_start=self.TOOL_START,
-                tool_end=self.TOOL_END,
-                turn_boundary_tokens=self.TURN_BOUNDARIES,
-            )
-        self.thinking_enabled = thinking
-        super().__init__(
-            tokenizer,
-            tools,
-            **kwargs,
         )
+        self.thinking_enabled = thinking
+        return qwen3_config(
+            thinking=thinking,
+            name=self.CONFIG_NAME,
+            think_start=self.THINK_START,
+            think_end=self.THINK_END,
+            tool_start=self.TOOL_START,
+            tool_end=self.TOOL_END,
+            turn_boundary_tokens=self.TURN_BOUNDARIES,
+
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         # Each streaming conversion resumes after the last closed parameter.
         if self._arg_converter is _qwen3_arg_converter:
             closed = _ClosedParams()

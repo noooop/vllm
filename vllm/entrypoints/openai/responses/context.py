@@ -43,7 +43,8 @@ from vllm.entrypoints.serve.utils.tool_calls_utils import (
 )
 from vllm.logprobs import LogprobsOnePosition, SampleLogprobs
 from vllm.outputs import RequestOutput
-from vllm.parser.abstract_parser import Parser
+from vllm.parser.abstract_parser import Parser, ParserParams
+from vllm.renderers.params import ChatParams
 from vllm.tokenizers import TokenizerLike
 from vllm.utils import random_uuid
 from vllm.utils.gc_utils import untracked_list
@@ -197,8 +198,12 @@ class SimpleContext(ConversationContext):
         self.response_parser = response_parser or (
             parser_cls(
                 tokenizer,
-                request.tools,
-                chat_template_kwargs=chat_template_kwargs,
+                parser_params=ParserParams(
+                    chat_params=ChatParams(
+                        chat_template_kwargs=chat_template_kwargs or {}
+                    ),
+                    tools=request.tools,
+                ),
             )
             if parser_cls is not None and tokenizer is not None and request is not None
             else None
@@ -340,7 +345,9 @@ class ParsableContext(ConversationContext):
         self.enable_auto_tools = enable_auto_tools
 
         self.response_parser = response_parser or (
-            parser_cls(tokenizer, request.tools) if parser_cls is not None else None
+            parser_cls(tokenizer, parser_params=ParserParams(tools=request.tools))
+            if parser_cls is not None
+            else None
         )
         self.parser_cls = parser_cls
         self.request = request

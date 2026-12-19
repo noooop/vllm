@@ -694,10 +694,11 @@ async def test_online_renderer_adjusts_harmony_tool_choice(
     monkeypatch: pytest.MonkeyPatch,
 ):
     class StubParser:
-        def __init__(self, tokenizer, tools, *, model_config):
-            pass
+        def __init__(self, tokenizer, *, parser_params, model_config):
+            self.parser_params = parser_params
 
         def adjust_request(self, request):
+            assert self.parser_params.tools is request.tools
             request.cache_salt = "adjusted"
             return request
 
@@ -1482,9 +1483,8 @@ async def test_reasoning_tokens_counted_for_text_reasoning_model(monkeypatch):
     serving, tokenizer = _make_qwen3_serving()
     request = ResponsesRequest(input="hi", tools=[], stream=False)
     response_parser = serving._make_response_parser(
-        request,
         tokenizer,
-        serving.online_renderer.effective_chat_params(request),
+        serving.online_renderer.effective_parser_params(request),
     )
 
     # Build a SimpleContext with thinking tokens in the output.
@@ -2672,7 +2672,7 @@ async def test_streaming_parallel_tool_calls(
     )
     context = SimpleContext(
         response_parser=serving._make_response_parser(
-            request, MagicMock(), serving.online_renderer.effective_chat_params(request)
+            MagicMock(), serving.online_renderer.effective_parser_params(request)
         )
     )
     args = [f'{{"city": "{city}"}}' for city in ("Paris", "Berlin", "Tokyo")]

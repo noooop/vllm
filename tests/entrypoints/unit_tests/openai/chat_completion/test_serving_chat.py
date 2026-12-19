@@ -47,7 +47,7 @@ from vllm.inputs import TokensPrompt
 from vllm.logprobs import Logprob
 from vllm.multimodal.inputs import PlaceholderRange
 from vllm.outputs import CompletionOutput, RequestOutput
-from vllm.parser import HarmonyParser
+from vllm.parser import HarmonyParser, ParserParams
 from vllm.renderers.hf import HfRenderer
 from vllm.renderers.mistral import MistralRenderer
 from vllm.renderers.online_renderer import OnlineRenderer
@@ -526,15 +526,15 @@ async def test_chat_full_generator_gives_each_choice_parser_the_prompt():
     class RecordingParser:
         tool_parser_cls = None
 
-        def __init__(self, *args, chat_params, **kwargs):
-            self.chat_params = chat_params
+        def __init__(self, *args, parser_params, **kwargs):
+            self.parser_params = parser_params
             self.prompt_token_ids = None
 
         def set_prompt_token_ids(self, prompt_token_ids):
             self.prompt_token_ids = list(prompt_token_ids)
 
         def parse(self, model_output, request, **kwargs):
-            assert self.chat_params is params
+            assert self.parser_params is params
             prompts.append(self.prompt_token_ids)
             return None, model_output, None
 
@@ -542,7 +542,7 @@ async def test_chat_full_generator_gives_each_choice_parser_the_prompt():
             return 0
 
     serving = _build_minimal_metrics_serving_chat(enable_per_request_metrics=False)
-    params = ChatParams(chat_template_kwargs={"enable_thinking": False})
+    params = ParserParams(ChatParams(chat_template_kwargs={"enable_thinking": False}))
     serving.parser_cls = RecordingParser
     serving.model_config = None
     request_output = _make_metrics_request_output()
@@ -571,7 +571,7 @@ async def test_chat_full_generator_gives_each_choice_parser_the_prompt():
         conversation=[{"role": "user", "content": "Test"}],
         tokenizer=MagicMock(),
         request_metadata=RequestResponseMetadata(request_id="chatcmpl-test-id"),
-        parser=RecordingParser(chat_params=params),
+        parser=RecordingParser(parser_params=params),
     )
 
     assert prompts == [[7, 8], [7, 8]]
@@ -1970,17 +1970,13 @@ class TestServingChatWithHarmony:
         )
 
         online_renderer = serving_chat.online_renderer
-        chat_params = online_renderer.effective_chat_params(req)
+        parser_params = online_renderer.effective_parser_params(req)
         if stream:
-            extra_kwargs: dict[str, Any] = {"chat_params": chat_params}
+            extra_kwargs: dict[str, Any] = {"parser_params": parser_params}
         else:
             parser = None
             if serving_chat.parser_cls is not None:
-                parser = serving_chat.parser_cls(
-                    tokenizer,
-                    req.tools,
-                    chat_params=chat_params,
-                )
+                parser = serving_chat.parser_cls(tokenizer, parser_params=parser_params)
             extra_kwargs = {"parser": parser}
 
         result = generator_func(
@@ -3338,10 +3334,10 @@ async def test_non_streaming_finish_reason_matches_tool_calls(
     online_renderer = serving_chat.online_renderer
     parser = serving_chat.parser_cls(
         tokenizer,
-        request.tools,
-        chat_params=online_renderer.effective_chat_params(request),
+        parser_params=online_renderer.effective_parser_params(request),
         model_config=serving_chat.model_config,
     )
+    assert parser.parser_params.tools is request.tools
     request_output = RequestOutput(
         request_id="test-req",
         prompt="test",

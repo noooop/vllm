@@ -62,11 +62,10 @@ from vllm.inputs import EngineInput, MultiModalPlaceholders
 from vllm.logger import init_logger
 from vllm.logprobs import Logprob
 from vllm.outputs import RequestOutput
-from vllm.parser import ParserManager
-from vllm.parser.abstract_parser import Parser
+from vllm.parser import Parser, ParserManager, ParserParams
 from vllm.renderers.chat_utils import ConversationMessage
 from vllm.renderers.online_renderer import OnlineRenderer
-from vllm.renderers.params import ChatParams, TokenizeParams
+from vllm.renderers.params import TokenizeParams
 from vllm.sampling_params import BeamSearchParams, SamplingParams
 from vllm.tokenizers import TokenizerLike
 from vllm.utils.collection_utils import as_list
@@ -189,15 +188,13 @@ class OpenAIServingChat(GenerateBaseServing):
 
     def _make_parser(
         self,
-        request: ChatCompletionRequest,
         tokenizer: TokenizerLike,
-        chat_params: ChatParams,
+        parser_params: ParserParams,
     ) -> Parser:
         assert self.parser_cls is not None
         return self.parser_cls(
             tokenizer,
-            request.tools,
-            chat_params=chat_params,
+            parser_params=parser_params,
             model_config=self.model_config,
         )
 
@@ -223,7 +220,6 @@ class OpenAIServingChat(GenerateBaseServing):
         self,
         request: ChatCompletionRequest,
         parser: Parser | None,
-        chat_params: ChatParams,
         prompt_token_ids: list[int] | None,
     ) -> dict[str, Any]:
         """`reasoning_ended` and `reasoning_parser_kwargs` for `generate()`."""
@@ -231,7 +227,7 @@ class OpenAIServingChat(GenerateBaseServing):
         if parser is not None and parser.reasoning_parser is not None:
             reasoning_parser_kwargs = {
                 "chat_template_kwargs": self._engine_chat_template_kwargs(
-                    chat_params.chat_template_kwargs
+                    parser.chat_params.chat_template_kwargs
                 ),
             }
         return {
@@ -303,10 +299,10 @@ class OpenAIServingChat(GenerateBaseServing):
         # Streaming response
         tokenizer = self.renderer.tokenizer
         assert tokenizer is not None
-        chat_params = self.online_renderer.effective_chat_params(request)
+        parser_params = self.online_renderer.effective_parser_params(request)
         parser: Parser | None = None
         if self.parser_cls is not None:
-            parser = self._make_parser(request, tokenizer, chat_params)
+            parser = self._make_parser(tokenizer, parser_params)
         result = await self.render_chat_request(request)
         if isinstance(result, ErrorResponse):
             return result
@@ -400,7 +396,7 @@ class OpenAIServingChat(GenerateBaseServing):
                     data_parallel_rank=data_parallel_rank,
                     session_id=session_id,
                     **self._engine_reasoning_kwargs(
-                        request, parser, chat_params, prompt_token_ids
+                        request, parser, prompt_token_ids
                     ),
                 )
 
@@ -418,7 +414,7 @@ class OpenAIServingChat(GenerateBaseServing):
                 conversation,
                 tokenizer,
                 request_metadata,
-                chat_params=chat_params,
+                parser_params=parser_params,
                 mm_token_counts=mm_token_counts,
             )
 
@@ -473,7 +469,7 @@ class OpenAIServingChat(GenerateBaseServing):
         conversation: list[ConversationMessage],
         tokenizer: TokenizerLike,
         request_metadata: RequestResponseMetadata,
-        chat_params: ChatParams | None = None,
+        parser_params: ParserParams | None = None,
         mm_token_counts: dict[str, int] | None = None,
     ) -> AsyncGenerator[str, None]:
         try:
@@ -485,7 +481,7 @@ class OpenAIServingChat(GenerateBaseServing):
                 conversation,
                 tokenizer,
                 request_metadata,
-                chat_params=chat_params,
+                parser_params=parser_params,
                 mm_token_counts=mm_token_counts,
             ):
                 if isinstance(chunk, ErrorResponse):
@@ -510,7 +506,7 @@ class OpenAIServingChat(GenerateBaseServing):
         conversation: list[ConversationMessage],
         tokenizer: TokenizerLike,
         request_metadata: RequestResponseMetadata,
-        chat_params: ChatParams | None = None,
+        parser_params: ParserParams | None = None,
         mm_token_counts: dict[str, int] | None = None,
     ) -> AsyncGenerator[ChatCompletionStreamResponse | ErrorResponse, None]:
         """Yield chat chunks or errors without serializing them into SSE frames."""
@@ -539,12 +535,14 @@ class OpenAIServingChat(GenerateBaseServing):
                     raise ValueError(
                         "Tokenizer not available when `skip_tokenizer_init=True`"
                     )
-                if chat_params is None:
-                    chat_params = self.online_renderer.effective_chat_params(request)
+                if parser_params is None:
+                    parser_params = self.online_renderer.effective_parser_params(
+                        request
+                    )
                 processors = [
                     ChatStreamProcessor(
                         request,
-                        self._make_parser(request, tokenizer, chat_params),
+                        self._make_parser(tokenizer, parser_params),
                         enable_auto_tools=self.enable_auto_tools,
                         parser_cls=self.parser_cls,
                     )
@@ -1004,7 +1002,7 @@ class OpenAIServingChat(GenerateBaseServing):
             self._raise_if_error(output.finish_reason, request_id)
             if i > 0 and parser is not None:
                 # Parsers are stateful: like streaming, use one per choice.
-                parser = self._make_parser(request, tokenizer, parser.chat_params)
+                parser = self._make_parser(tokenizer, parser.parser_params)
             if parser is not None and final_res.prompt_token_ids is not None:
                 parser.set_prompt_token_ids(final_res.prompt_token_ids)
             token_ids = output.token_ids

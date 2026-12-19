@@ -51,7 +51,7 @@ from vllm.inputs import (
     tokens_input,
 )
 from vllm.logger import init_logger
-from vllm.parser import Parser, ParserManager
+from vllm.parser import Parser, ParserManager, ParserParams
 from vllm.renderers import BaseRenderer, ChatParams, TokenizeParams
 from vllm.renderers.chat_utils import (
     ChatCompletionMessageParam,
@@ -258,6 +258,11 @@ class OnlineRenderer:
         if self.use_harmony:
             return ChatParams()
         return self.renderer.resolve_chat_params(request.build_chat_params())
+
+    def effective_parser_params(
+        self, request: ChatCompletionRequest | ResponsesRequest
+    ) -> ParserParams:
+        return ParserParams(self.effective_chat_params(request), request.tools)
 
     async def render_chat(
         self,
@@ -598,11 +603,10 @@ class OnlineRenderer:
         """
         if self.parser is None:
             return
-        # HarmonyParser doesn't need chat_template_kwargs
         # TODO: Unify adjust_request() call with non-harmony branch
         self.parser(
             self.renderer.get_tokenizer(),
-            request.tools,
+            parser_params=self.effective_parser_params(request),
             model_config=self.model_config,
         ).adjust_request(request=request)
 
@@ -928,9 +932,8 @@ class OnlineRenderer:
                     raise NotImplementedError(msg)
                 request_parser = parser(
                     tokenizer,
-                    request.tools,
                     model_config=self.model_config,
-                    chat_params=chat_params,
+                    parser_params=ParserParams(chat_params, request.tools),
                 )
                 prompt_token_ids = extract_prompt_components(
                     self.model_config, engine_input

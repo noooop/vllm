@@ -41,6 +41,7 @@ from vllm.parser.engine.parser_engine_config import (
     ParserState,
     Transition,
 )
+from vllm.parser.params import ParserParams
 from vllm.sampling_params import StructuredOutputsParams, check_json_nesting
 from vllm.utils.mistral import is_mistral_tokenizer
 
@@ -315,27 +316,20 @@ class MistralParser(ParserEngine):
     v11+ `funcname{args}` formats.
     """
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        vocab = tokenizer.get_vocab()
+    def _build_config(self) -> ParserEngineConfig:
+        vocab = self.model_tokenizer.get_vocab()
         self._reasoning_encoding: Literal["special_token", "text", "none"]
         if _THINK_START_SPECIAL in vocab:
             self._reasoning_encoding = "special_token"
-        elif getattr(tokenizer, "supports_grammar", False):
+        elif getattr(self.model_tokenizer, "supports_grammar", False):
             self._reasoning_encoding = "text"
         else:
             self._reasoning_encoding = "none"
 
-        kwargs.setdefault(
-            "parser_engine_config",
-            mistral_config(reasoning_encoding=self._reasoning_encoding),
-        )
-        super().__init__(tokenizer, tools, **kwargs)
+        return mistral_config(reasoning_encoding=self._reasoning_encoding)
 
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         self._tool_calls_token_id: int | None = self.vocab.get(_TOOL_CALLS)
 
         # Tool calls use the legacy parser for all tokenizer versions;

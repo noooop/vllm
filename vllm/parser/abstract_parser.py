@@ -37,20 +37,20 @@ from vllm.exceptions import VLLMValidationError
 from vllm.logger import init_logger
 from vllm.parser.engine.adapters import ParserEngineToolAdapter
 from vllm.parser.metrics import record_tool_parser_invocation
-from vllm.parser.utils import count_history_tool_calls, get_parser_chat_params
+from vllm.parser.params import ParserParams
+from vllm.parser.utils import count_history_tool_calls
 from vllm.reasoning.abs_reasoning_parsers import ReasoningParser
 from vllm.renderers.chat_utils import (
     get_tool_call_id_type,
     make_tool_call_id,
 )
-from vllm.renderers.params import ChatParams
 from vllm.sampling_params import (
     SamplingParams,
     StructuredOutputsParams,
     check_json_nesting,
 )
 from vllm.tokenizers import TokenizerLike
-from vllm.tool_parsers.abstract_tool_parser import Tool, ToolParser
+from vllm.tool_parsers.abstract_tool_parser import ToolParser
 from vllm.tool_parsers.streaming import (
     RequiredToolCallScanner,
     extract_named_tool_call_streaming,
@@ -130,43 +130,31 @@ class Parser:
     tool_strict_level: ToolStrictLevel | None = None
     always_adjust_request: bool = False
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        *args,
-        model_config=None,
-        chat_params: ChatParams | None = None,
-        **kwargs,
-    ):
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
         self.model_tokenizer = tokenizer
-        has_params = chat_params is not None or "chat_template_kwargs" in kwargs
-        self.chat_params = get_parser_chat_params(chat_params, kwargs)
+        self.parser_params = parser_params
+        model_config = parser_params.model_config
         self._reasoning_parser: ReasoningParser | None = None
         self._tool_parser: ToolParser | None = None
         reasoning_cls = self.__class__.reasoning_parser_cls
         if reasoning_cls is not None:
-            reasoning_kwargs = dict(model_config=model_config, **kwargs)
-            if has_params:
-                if supports_kw(reasoning_cls, "chat_params", allow_var_kwargs=False):
-                    reasoning_kwargs["chat_params"] = self.chat_params
-                else:
-                    reasoning_kwargs["chat_template_kwargs"] = (
-                        self.chat_params.chat_template_kwargs
-                    )
-            self._reasoning_parser = reasoning_cls(tokenizer, *args, **reasoning_kwargs)
+            reasoning_kwargs: dict[str, Any] = {"model_config": model_config}
+            if supports_kw(reasoning_cls, "chat_params", allow_var_kwargs=False):
+                reasoning_kwargs["chat_params"] = parser_params
+            else:
+                reasoning_kwargs["chat_template_kwargs"] = (
+                    parser_params.chat_template_kwargs
+                )
+            self._reasoning_parser = reasoning_cls(tokenizer, **reasoning_kwargs)
 
         tool_cls = self.__class__.tool_parser_cls
         if tool_cls is not None:
             tool_kwargs: dict[str, Any] = {}
             if issubclass(tool_cls, ParserEngineToolAdapter):
-                tool_kwargs = dict(model_config=model_config, **kwargs)
-                tool_kwargs["chat_params"] = self.chat_params
-            elif has_params and supports_kw(
-                tool_cls, "chat_params", allow_var_kwargs=False
-            ):
-                tool_kwargs["chat_params"] = self.chat_params
-            self._tool_parser = tool_cls(tokenizer, tools, **tool_kwargs)
+                tool_kwargs["parser_params"] = parser_params
+            elif supports_kw(tool_cls, "chat_params", allow_var_kwargs=False):
+                tool_kwargs["chat_params"] = parser_params
+            self._tool_parser = tool_cls(tokenizer, parser_params.tools, **tool_kwargs)
 
         self._engine_based = (
             self._reasoning_parser is None

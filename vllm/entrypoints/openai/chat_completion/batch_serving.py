@@ -31,12 +31,12 @@ from vllm.entrypoints.serve.utils.api_utils import get_max_tokens
 from vllm.inputs import EngineInput
 from vllm.logger import init_logger
 from vllm.outputs import RequestOutput
+from vllm.parser import ParserParams
 from vllm.renderers.chat_utils import ConversationMessage
 from vllm.renderers.chat_utils.item_tracker import (
     MediaRequestBudgets,
     use_media_request_budgets,
 )
-from vllm.renderers.params import ChatParams
 from vllm.tokenizers import TokenizerLike
 from vllm.utils.async_utils import merge_async_iterators
 from vllm.utils.collection_utils import as_list
@@ -188,10 +188,10 @@ class OpenAIServingChatBatch(OpenAIServingChat):
                 else await self._get_trace_headers(raw_request.headers)
             )
             session_id = self._get_session_id(single_request, raw_request)
-            chat_params = self.online_renderer.effective_chat_params(single_request)
-            prepared_requests.append((single_request, chat_params))
+            parser_params = self.online_renderer.effective_parser_params(single_request)
+            prepared_requests.append((single_request, parser_params))
             parser = (
-                self._make_parser(single_request, tokenizer, chat_params)
+                self._make_parser(tokenizer, parser_params)
                 if self.parser_cls is not None
                 else None
             )
@@ -208,7 +208,6 @@ class OpenAIServingChatBatch(OpenAIServingChat):
                     **self._engine_reasoning_kwargs(
                         single_request,
                         parser,
-                        chat_params,
                         self._extract_prompt_components(engine_prompt).token_ids,
                     ),
                 )
@@ -227,7 +226,7 @@ class OpenAIServingChatBatch(OpenAIServingChat):
 
     async def chat_completion_full_generator_batch(
         self,
-        prepared_requests: list[tuple[ChatCompletionRequest, ChatParams]],
+        prepared_requests: list[tuple[ChatCompletionRequest, ParserParams]],
         generators: list[AsyncGenerator[RequestOutput, None]],
         request_id: str,
         model_name: str,
@@ -280,7 +279,7 @@ class OpenAIServingChatBatch(OpenAIServingChat):
             cached_tokens.append(final_res.num_cached_tokens)
             cache_creation_tokens.append(final_res.num_cache_creation_tokens)
 
-            request, chat_params = prepared_requests[prompt_idx]
+            request, parser_params = prepared_requests[prompt_idx]
             for output in final_res.outputs:
                 self._raise_if_error(output.finish_reason, request_id)
 
@@ -298,7 +297,7 @@ class OpenAIServingChatBatch(OpenAIServingChat):
                     logprobs = None
 
                 if self.parser_cls is not None:
-                    parser = self._make_parser(request, tokenizer, chat_params)
+                    parser = self._make_parser(tokenizer, parser_params)
                     parser.set_prompt_token_ids(final_res.prompt_token_ids)
                     reasoning, content, _ = parser.parse(
                         output.text,

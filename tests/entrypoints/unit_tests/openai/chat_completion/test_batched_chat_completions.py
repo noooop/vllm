@@ -92,7 +92,7 @@ def serving() -> OpenAIServingChatBatch:
 def _prepare_requests(serving, request):
     singles = (request.to_chat_completion_request(m) for m in request.messages)
     return [
-        (single, serving.online_renderer.effective_chat_params(single))
+        (single, serving.online_renderer.effective_parser_params(single))
         for single in singles
     ]
 

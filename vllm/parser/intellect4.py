@@ -72,6 +72,7 @@ from vllm.parser.engine.parser_engine_config import (
     ParserState,
     Transition,
 )
+from vllm.parser.params import ParserParams
 from vllm.renderers.intellect4_encoding import RETURN, TAGS, close_tag, open_tag
 from vllm.sampling_params import StructuredOutputsParams
 from vllm.tool_parsers.abstract_tool_parser import Tool, ToolParser
@@ -454,14 +455,11 @@ class Intellect4Parser(ParserEngine):
     # The engine reads the tags in the output text, which only this keeps.
     always_adjust_request = True
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        kwargs.setdefault("parser_engine_config", intellect4_config())
-        super().__init__(tokenizer, tools, **kwargs)
+    def _build_config(self) -> ParserEngineConfig:
+        return intellect4_config()
+
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         self._parameter_types = ParameterTypesCache()
         # A tag missing from the vocabulary would match as text instead.
         missing = sorted(set(_TERMINALS.values()) - self.vocab.keys())

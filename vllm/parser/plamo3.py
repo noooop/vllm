@@ -22,6 +22,7 @@ from vllm.parser.engine.parser_engine_config import (
     ParserState,
     Transition,
 )
+from vllm.parser.params import ParserParams
 from vllm.v1.token_buffer import rfind_token_sequences
 
 if TYPE_CHECKING:
@@ -30,7 +31,6 @@ if TYPE_CHECKING:
     )
     from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
     from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 BEGIN_TOOL_REQUESTS = "<|plamo:begin_tool_requests:plamo|>"
 END_TOOL_REQUESTS = "<|plamo:end_tool_requests:plamo|>"
@@ -161,21 +161,14 @@ def plamo3_config(thinking: bool = True) -> ParserEngineConfig:
 class Plamo3Parser(ParserEngine):
     """PLaMo3 reasoning and tool-call parser backed by ParserEngine."""
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
+    def _build_config(self) -> ParserEngineConfig:
         # Configure PLaMo parsing and cache its multi-token reasoning markers.
-        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
+        chat_kwargs = self.parser_params.chat_template_kwargs
         self.thinking_enabled = chat_kwargs.get("enable_thinking", True)
-        kwargs.setdefault(
-            "parser_engine_config",
-            plamo3_config(thinking=self.thinking_enabled),
-        )
-        super().__init__(tokenizer, tools, **kwargs)
+        return plamo3_config(thinking=self.thinking_enabled)
 
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         self._reasoning_start_token_id_sequence: list[int] = list(
             tokenizer.encode(BEGIN_THINK, add_special_tokens=False)
         )

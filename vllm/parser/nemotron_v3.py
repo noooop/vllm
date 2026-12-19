@@ -16,6 +16,7 @@ import dataclasses
 import functools
 from typing import TYPE_CHECKING
 
+from vllm.parser.params import ParserParams
 from vllm.parser.qwen3 import CHATML_TURN_BOUNDARIES, Qwen3Parser, qwen3_config
 
 if TYPE_CHECKING:
@@ -27,7 +28,6 @@ if TYPE_CHECKING:
     from vllm.parser.engine.parser_engine import SemanticEvent
     from vllm.parser.engine.parser_engine_config import ParserEngineConfig
     from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 
 @functools.cache
@@ -46,22 +46,14 @@ class NemotronV3Parser(Qwen3Parser):
     reasoning and content.
     """
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        # Legacy reasoning adapters can be constructed without request settings.
-        self._use_request_kwargs = (
-            kwargs.get("chat_params") is None
-            and kwargs.get("chat_template_kwargs") is None
-        )
-        if "parser_engine_config" not in kwargs:
-            chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
-            thinking = chat_kwargs.get("enable_thinking", True)
-            kwargs["parser_engine_config"] = nemotron_v3_config(thinking=thinking)
-        super().__init__(tokenizer, tools, **kwargs)
+    def _build_config(self) -> ParserEngineConfig:
+        chat_kwargs = self.parser_params.chat_template_kwargs
+        thinking = chat_kwargs.get("enable_thinking", True)
+        self.thinking_enabled = thinking
+        return nemotron_v3_config(thinking=thinking)
+
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         self._streamed_reasoning: list[str] = []
 
     def _reset(self, initial_state=None) -> None:
@@ -78,12 +70,8 @@ class NemotronV3Parser(Qwen3Parser):
             self._streamed_reasoning.append(delta.reasoning)
         return delta
 
-    def _should_force_content(
-        self, request: ChatCompletionRequest | ResponsesRequest
-    ) -> bool:
-        kwargs = self.chat_params.chat_template_kwargs
-        if self._use_request_kwargs:
-            kwargs = getattr(request, "chat_template_kwargs", None) or {}
+    def _should_force_content(self) -> bool:
+        kwargs = self.parser_params.chat_template_kwargs
         return (
             kwargs.get("enable_thinking") is False
             or kwargs.get("force_nonempty_content") is True
@@ -94,7 +82,7 @@ class NemotronV3Parser(Qwen3Parser):
         text: str,
         request: ChatCompletionRequest | ResponsesRequest,
     ) -> str | None:
-        if not self._should_force_content(request):
+        if not self._should_force_content():
             return None
         return "".join(self._streamed_reasoning) or None
 
@@ -105,7 +93,7 @@ class NemotronV3Parser(Qwen3Parser):
     ) -> tuple[str | None, str | None]:
         reasoning, content = super().extract_reasoning(model_output, request)
 
-        if self._should_force_content(request) and (
+        if self._should_force_content() and (
             content is None or not content.strip()
         ):
             reasoning, content = content, reasoning

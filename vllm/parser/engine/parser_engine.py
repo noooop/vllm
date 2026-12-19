@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import regex as re
 
@@ -30,10 +30,9 @@ from vllm.parser.engine.parser_engine_config import (
     ParserState,
 )
 from vllm.parser.engine.streaming_parser_engine import StreamingParserEngine
+from vllm.parser.params import ParserParams
 from vllm.parser.utils import JsonMemberScan
-from vllm.parser.utils import get_parser_chat_params
 from vllm.renderers.chat_utils import get_tool_call_id_type, make_tool_call_id
-from vllm.renderers.params import ChatParams
 from vllm.tool_parsers.utils import (
     coerce_to_schema_type,
     extract_types_from_schema,
@@ -48,7 +47,6 @@ if TYPE_CHECKING:
     )
     from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
     from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 logger = init_logger(__name__)
 
@@ -152,34 +150,21 @@ class ToolCallSlot:
 class ParserEngine(Parser):
     """A `Parser` backed by a single declarative engine config.
 
-    Subclasses set the `ParserEngineConfig` in `__init__` to define the
+    Subclasses set the `ParserEngineConfig` in `_build_config` to define the
     complete output format for a model (reasoning + tool calls).
     """
 
     _streaming_engine_cls: type[StreamingParserEngine] = StreamingParserEngine
 
-    @staticmethod
-    def _get_chat_params(kwargs: dict[str, Any]) -> ChatParams:
-        """Share the resolved settings with the model's engine config."""
-        if "chat_template_kwargs" not in kwargs:
-            return kwargs.get("chat_params") or ChatParams()
-        params = get_parser_chat_params(kwargs.get("chat_params"), kwargs)
-        kwargs["chat_params"] = params
-        return params
+    def _build_config(self) -> ParserEngineConfig:
+        raise NotImplementedError
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        *,
-        parser_engine_config: ParserEngineConfig,
-        model_config=None,
-        chat_params: ChatParams | None = None,
-        **kwargs,
-    ) -> None:
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
         self.model_tokenizer = tokenizer
-        self.chat_params = get_parser_chat_params(chat_params, kwargs)
-        self._tools = tools
+        self.parser_params = parser_params
+        self._tools = parser_params.tools
+        model_config = parser_params.model_config
+        parser_engine_config = self._build_config()
         self._stream_state = StreamState(
             tool_call_id_type=(
                 get_tool_call_id_type(model_config)

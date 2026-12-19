@@ -94,6 +94,9 @@ def _build_serving_render(monkeypatch: pytest.MonkeyPatch) -> ServingRender:
     serving.online_renderer.effective_chat_params = (
         OnlineRenderer.effective_chat_params.__get__(serving.online_renderer)
     )
+    serving.online_renderer.effective_parser_params = (
+        OnlineRenderer.effective_parser_params.__get__(serving.online_renderer)
+    )
     serving.online_renderer.create_error_response = (
         OnlineRenderer.create_error_response.__get__(serving.online_renderer)
     )

@@ -430,15 +430,17 @@ _WEATHER_TOOLS = [
 ]
 
 
-def test_stream_parser_restores_resolved_flags(parsed_derenderer):
+def test_stream_parser_restores_chat_params(parsed_derenderer):
     context = ParseContext(
+        tools=_WEATHER_TOOLS,
         chat_template_kwargs={
             "add_generation_prompt": False,
             "continue_final_message": True,
-        }
+        },
     )
     processor = parsed_derenderer.make_stream_processor(context.to_chat_request(), 0)
     assert processor.parser is not None
+    assert processor.parser.tools == context.tools
     params = processor.parser.chat_params
     assert params.add_generation_prompt is False
     assert params.continue_final_message is True

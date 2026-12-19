@@ -84,14 +84,13 @@ from vllm.logprobs import Logprob as SampleLogprob
 from vllm.logprobs import LogprobsOnePosition, SampleLogprobs
 from vllm.lora.request import LoRARequest
 from vllm.outputs import CompletionOutput
-from vllm.parser import Parser, ParserManager
+from vllm.parser import Parser, ParserManager, ParserParams
 from vllm.renderers import TokenizeParams
 from vllm.renderers.online_renderer import (
     OnlineRenderer,
     ResponsesPreviousMessages,
     ResponsesRenderResult,
 )
-from vllm.renderers.params import ChatParams
 from vllm.sampling_params import SamplingParams, StructuredOutputsParams
 from vllm.tokenizers import TokenizerLike
 from vllm.utils import random_uuid
@@ -196,16 +195,14 @@ class OpenAIServingResponses(GenerateBaseServing):
 
     def _make_response_parser(
         self,
-        request: ResponsesRequest,
         tokenizer: TokenizerLike,
-        chat_params: ChatParams,
+        parser_params: ParserParams,
     ) -> Parser | None:
         if self.parser is None:
             return None
         return self.parser(
             tokenizer,
-            request.tools,
-            chat_params=chat_params,
+            parser_params=parser_params,
             model_config=self.model_config,
         )
 
@@ -419,10 +416,8 @@ class OpenAIServingResponses(GenerateBaseServing):
             session_id = self._get_session_id(request, raw_request)
             data_parallel_rank = self._get_data_parallel_rank(raw_request)
 
-            chat_params = self.online_renderer.effective_chat_params(request)
-            response_parser = self._make_response_parser(
-                request, tokenizer, chat_params
-            )
+            parser_params = self.online_renderer.effective_parser_params(request)
+            response_parser = self._make_response_parser(tokenizer, parser_params)
             if response_parser is not None:
                 prompt_token_ids = self._extract_prompt_components(
                     engine_input
@@ -463,6 +458,7 @@ class OpenAIServingResponses(GenerateBaseServing):
                 context.response_parser is not None
                 and context.response_parser.reasoning_parser is not None
             ):
+                chat_params = context.response_parser.chat_params
                 reasoning_parser_kwargs = {
                     "chat_template_kwargs": chat_params.chat_template_kwargs,
                 }

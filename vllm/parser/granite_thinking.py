@@ -19,6 +19,7 @@ import functools
 from typing import TYPE_CHECKING
 
 from vllm.parser.nemotron_v3 import NemotronV3Parser, nemotron_v3_config
+from vllm.parser.params import ParserParams
 from vllm.parser.qwen3 import Qwen3Parser
 
 if TYPE_CHECKING:
@@ -30,7 +31,6 @@ if TYPE_CHECKING:
     from vllm.parser.engine.parser_engine import SemanticEvent
     from vllm.parser.engine.parser_engine_config import ParserEngineConfig
     from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 
 @functools.cache
@@ -54,16 +54,14 @@ class GraniteThinkingParser(NemotronV3Parser):
     `_events_to_delta` (and therefore our stripping logic).
     """
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
+    def _build_config(self) -> ParserEngineConfig:
+        chat_kwargs = self.parser_params.chat_template_kwargs
         thinking = chat_kwargs.get("enable_thinking", True)
-        kwargs["parser_engine_config"] = granite_thinking_config(thinking=thinking)
-        super().__init__(tokenizer, tools, **kwargs)
+        self.thinking_enabled = thinking
+        return granite_thinking_config(thinking=thinking)
+
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         self._content_started = False
 
     @property
@@ -118,7 +116,7 @@ class GraniteThinkingParser(NemotronV3Parser):
         # Only swap when content was truly absent from model output
         # (truncated reasoning or max_tokens cut at </think>), not
         # when it was present but stripped to empty (newlines-only).
-        if self._should_force_content(request) and content_was_absent:
+        if self._should_force_content() and content_was_absent:
             reasoning, content = content, reasoning
 
         return reasoning, content

@@ -41,8 +41,10 @@ from vllm.entrypoints.openai.parser.harmony_utils import (
 from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
 from vllm.logger import init_logger
 from vllm.parser.abstract_parser import DelegatingParser, structured_outputs_to_format
+from vllm.parser.params import ParserParams
 from vllm.reasoning.gptoss_reasoning_parser import GptOssReasoningParser
 from vllm.renderers.chat_utils import make_tool_call_id
+from vllm.tokenizers import TokenizerLike
 from vllm.tool_parsers.gptoss_tool_parser import GptOssToolParser
 from vllm.tool_parsers.structural_tag_registry import (
     SimplifiedToolChoice,
@@ -105,8 +107,8 @@ class ChunkResult:
 
 
 class HarmonyParser(DelegatingParser):
-    def __init__(self, tokenizer, tools=None, *args, **kwargs):
-        super().__init__(tokenizer, tools, *args, **kwargs)
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
 
         if self.reasoning_parser and not isinstance(
             self.reasoning_parser, GptOssReasoningParser

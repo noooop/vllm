@@ -33,6 +33,7 @@ from vllm.parser.engine.parser_engine_config import (
     ParserState,
     Transition,
 )
+from vllm.parser.params import ParserParams
 from vllm.tool_parsers.utils import find_tool_properties
 
 if TYPE_CHECKING:
@@ -326,25 +327,18 @@ def deepseek_v4_config(thinking: bool = False) -> ParserEngineConfig:
 class DeepSeekV4Parser(ParserEngine):
     parser_config = staticmethod(deepseek_v4_config)
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
+    def _build_config(self) -> ParserEngineConfig:
+        chat_kwargs = self.parser_params.chat_template_kwargs
         thinking = bool(
             chat_kwargs.get("thinking") or chat_kwargs.get("enable_thinking")
         )
         if "thinking" not in chat_kwargs and "enable_thinking" not in chat_kwargs:
             thinking = True
         thinking = thinking and chat_kwargs.get("reasoning_effort") != "none"
-        super().__init__(
-            tokenizer,
-            tools,
-            parser_engine_config=self.parser_config(thinking=thinking),
-            **kwargs,
-        )
+        return self.parser_config(thinking=thinking)
+
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         self._arg_converter = self._convert_args
 
     def _convert_args(self, raw_args: str, partial: bool) -> str:

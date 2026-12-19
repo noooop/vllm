@@ -22,6 +22,7 @@ from vllm.parser.abstract_parser import (
 )
 from vllm.parser.chat_parsing import ResponseParser
 from vllm.parser.chat_parsing.response_templates import ResponseTemplate
+from vllm.parser.params import ParserParams
 from vllm.parser.response_template import (
     CONTENT_FIELD,
     REASONING_FIELD,
@@ -40,6 +41,7 @@ from vllm.parser.response_template_grammar import (
     tool_call_structural_tag,
 )
 from vllm.sampling_params import StructuredOutputsParams
+from vllm.tokenizers import TokenizerLike
 from vllm.tool_parsers.structural_tag_registry import resolve_tool_strictness
 
 if TYPE_CHECKING:
@@ -110,12 +112,12 @@ class BeamParser(ResponseTemplateParser):
     reasoning_parser_cls = BeamReasoningParser
     tool_parser_cls = BeamToolParser
 
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         # From the message start, the grammar opens the message with non-empty
         # reasoning, unless the request turns thinking off.
         self._requires_reasoning = bool(
-            self.chat_params.chat_template_kwargs.get("enable_thinking", True)
+            self.parser_params.chat_template_kwargs.get("enable_thinking", True)
         )
 
     def _constrain_request(

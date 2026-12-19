@@ -6,6 +6,7 @@ import functools
 import json
 from dataclasses import replace
 
+from vllm.parser.engine.parser_engine_config import ParserEngineConfig
 from vllm.parser.qwen3 import (
     _PARAM_RE,
     _PARTIAL_PARAM_RE,
@@ -26,21 +27,18 @@ def _mimo_arg_converter(raw_args: str, partial: bool) -> str:
 
 
 class MiMoParser(Qwen3Parser):
-    def __init__(self, tokenizer, tools=None, **kwargs):
-        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
+    def _build_config(self) -> ParserEngineConfig:
+        chat_kwargs = self.parser_params.chat_template_kwargs
         thinking = chat_kwargs.get("enable_thinking", True)
-        kwargs.setdefault(
-            "parser_engine_config",
-            replace(
-                qwen3_config(
-                    thinking=thinking,
-                    name="mimo",
-                    turn_boundary_tokens=CHATML_TURN_BOUNDARIES,
-                ),
-                arg_converter=_mimo_arg_converter,
-                arg_value_extender=functools.partial(
-                    _param_value_extender, trim_newlines=False
-                ),
+        self.thinking_enabled = thinking
+        return replace(
+            qwen3_config(
+                thinking=thinking,
+                name="mimo",
+                turn_boundary_tokens=CHATML_TURN_BOUNDARIES,
+            ),
+            arg_converter=_mimo_arg_converter,
+            arg_value_extender=functools.partial(
+                _param_value_extender, trim_newlines=False
             ),
         )
-        super().__init__(tokenizer, tools, **kwargs)

@@ -21,6 +21,7 @@ from __future__ import annotations
 import functools
 from typing import TYPE_CHECKING
 
+from vllm.parser.params import ParserParams
 from vllm.parser.deepseek_v4 import (
     DSML_INVOKE_END,
     DSML_INVOKE_NAME_END,
@@ -41,7 +42,6 @@ from vllm.parser.engine.parser_engine_config import (
 
 if TYPE_CHECKING:
     from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 _DSML = "｜DSML｜"
 
@@ -123,18 +123,11 @@ def deepseek_v32_config() -> ParserEngineConfig:
 
 
 class DeepSeekV32Parser(ParserEngine):
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        super().__init__(
-            tokenizer,
-            tools,
-            parser_engine_config=deepseek_v32_config(),
-            **kwargs,
-        )
+    def _build_config(self) -> ParserEngineConfig:
+        return deepseek_v32_config()
+
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         self._arg_converter = self._convert_args
 
     def _convert_args(self, raw_args: str, partial: bool) -> str:

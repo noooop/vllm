@@ -14,7 +14,11 @@ from vllm.entrypoints.openai.chat_completion.protocol import (
     ChatCompletionToolsParam,
 )
 from vllm.exceptions import VLLMValidationError
-from vllm.parser.abstract_parser import DelegatingParser, structured_outputs_to_format
+from vllm.parser.abstract_parser import (
+    DelegatingParser,
+    ParserParams,
+    structured_outputs_to_format,
+)
 from vllm.sampling_params import StructuredOutputsParams
 from vllm.tool_parsers.abstract_tool_parser import ToolParser
 from vllm.tool_parsers.qwen3_engine_tool_parser import Qwen3EngineToolParser
@@ -29,8 +33,24 @@ def test_legacy_parser_with_var_kwargs_does_not_receive_template_kwargs():
     class LegacyParser(DelegatingParser):
         tool_parser_cls = LegacyToolParser
 
-    parser = LegacyParser(None, chat_template_kwargs={"enable_thinking": False})
+    with pytest.warns(DeprecationWarning, match="chat_template_kwargs"):
+        parser = LegacyParser(None, chat_template_kwargs={"enable_thinking": False})
+    assert parser.chat_params.chat_template_kwargs == {"enable_thinking": False}
     assert isinstance(parser.tool_parser, LegacyToolParser)
+
+
+def test_parser_forwards_original_tools_without_template_tools():
+    class Parser(DelegatingParser):
+        tool_parser_cls = ToolParser
+
+    tool = ChatCompletionToolsParam(type="function", function={"name": "weather"})
+    params = ParserParams(tools=[tool])
+    parser = Parser(None, parser_params=params)
+    assert parser.parser_params is params
+    assert parser.chat_params is params.chat_params
+    assert parser.tool_parser is not None
+    assert parser.tool_parser.tools == [tool]
+    assert Parser(None, [tool]).tools == [tool]
 
 
 class TestToolChoice_Plus_ResponseFormat:

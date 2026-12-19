@@ -36,13 +36,13 @@ from vllm.parser.engine.parser_engine_config import (
     Transition,
 )
 from vllm.parser.engine.streaming_parser_engine import StreamingParserEngine
+from vllm.parser.params import ParserParams
 from vllm.tool_parsers.schema_types import ParameterTypesCache, convert_value
 from vllm.tool_parsers.utils import find_tool_name, get_function_tools
 from vllm.v1.token_buffer import rfind_tokens
 
 if TYPE_CHECKING:
     from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 START = "<|start|>"
 MESSAGE = "<|message|>"
@@ -238,14 +238,11 @@ class MuseStreamingParserEngine(StreamingParserEngine):
 class MuseParser(ParserEngine):
     _streaming_engine_cls = MuseStreamingParserEngine
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        kwargs.setdefault("parser_engine_config", muse_config())
-        super().__init__(tokenizer, tools, **kwargs)
+    def _build_config(self) -> ParserEngineConfig:
+        return muse_config()
+
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         self._has_reasoning = True
         self._reasoning_ended = False
         self._arg_converter = self._convert_args

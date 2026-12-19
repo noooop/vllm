@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING
 
 import regex as re
 
+from vllm.parser.params import ParserParams
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
 from vllm.logger import init_logger
@@ -35,7 +36,6 @@ logger = init_logger(__name__)
 
 if TYPE_CHECKING:
     from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 THINK_START = "<think>"
 THINK_END = "</think>"
@@ -301,17 +301,12 @@ def glm47_moe_config(thinking: bool = True) -> ParserEngineConfig:
 class Glm47MoeParser(ParserEngine):
     """GLM-4.7 parser backed by the declarative parser engine."""
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
+    def _build_config(self) -> ParserEngineConfig:
+        chat_kwargs = self.parser_params.chat_template_kwargs
         thinking = chat_kwargs.get("thinking", None)
         enable_thinking = chat_kwargs.get("enable_thinking", None)
         if (thinking is False or enable_thinking is False) and _glm53_always_thinks(
-            tokenizer
+            self.model_tokenizer
         ):
             logger.warning_once(
                 "Ignoring enable_thinking/thinking: the GLM-5.3 chat template "
@@ -325,11 +320,10 @@ class Glm47MoeParser(ParserEngine):
             if thinking is None and enable_thinking is None
             else bool(thinking) or bool(enable_thinking)
         )
-        kwargs.setdefault(
-            "parser_engine_config",
-            glm47_moe_config(thinking=self.thinking_enabled),
-        )
-        super().__init__(tokenizer, tools, **kwargs)
+        return glm47_moe_config(thinking=self.thinking_enabled)
+
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         # Each streaming conversion resumes after the last closed pair.
         if self._arg_converter is _glm47_arg_converter:
             closed = _ClosedArgs()

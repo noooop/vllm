@@ -28,6 +28,7 @@ from vllm.parser.engine.parser_engine_config import (
     ParserState,
     Transition,
 )
+from vllm.parser.params import ParserParams
 from vllm.parser.qwen3 import Qwen3Parser, qwen3_config
 
 if TYPE_CHECKING:
@@ -263,23 +264,13 @@ class MiniCPMVParser(Qwen3Parser):
 
     CONFIG_NAME = "minicpmv"
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
+    def _build_config(self) -> ParserEngineConfig:
+        chat_kwargs = self.parser_params.chat_template_kwargs
         # The chat template emits `<think>` unless `enable_thinking` is
         # explicitly false, so the grammar must default to thinking too, or the
         # reasoning span is misread as content.
-        thinking_enabled = chat_kwargs.get("enable_thinking", True)
-        kwargs.setdefault("parser_engine_config", minicpmv_config(thinking_enabled))
-        super().__init__(tokenizer, tools, **kwargs)
-        # ``Qwen3Parser.__init__`` reads the same key with a default of True,
-        # which does not apply here: MiniCPM-V defaults to thinking disabled.
-        # Keep the attribute in sync with the grammar built above.
-        self.thinking_enabled = thinking_enabled
+        self.thinking_enabled = chat_kwargs.get("enable_thinking", True)
+        return minicpmv_config(self.thinking_enabled)
 
     @property
     def reasoning_ended(self) -> bool:
@@ -355,14 +346,8 @@ class MiniCPMVUnifiedParser(DelegatingParser):
     visible to callers that construct the engine directly.
     """
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        *args,
-        **kwargs,
-    ) -> None:
-        super().__init__(tokenizer, tools, *args, **kwargs)
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         self._output_normalizer = MiniCPMVOutputNormalizer()
 
     def parse(

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 import regex as re
 
+from vllm.parser.params import ParserParams
 from vllm.entrypoints.generate.base.protocol import DeltaFunctionCall, DeltaToolCall
 from vllm.parser.engine.events import EventType
 from vllm.parser.engine.parser_engine import ParserEngine
@@ -36,7 +37,6 @@ if TYPE_CHECKING:
     )
     from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
     from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 THINK_START = "<think>"
 THINK_END = "</think>"
@@ -151,13 +151,8 @@ def kimi_k2_config(thinking: bool = True) -> ParserEngineConfig:
 class KimiK2Parser(ParserEngine):
     """Kimi K2 parser backed by the declarative parser engine."""
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
+    def _build_config(self) -> ParserEngineConfig:
+        chat_kwargs = self.parser_params.chat_template_kwargs
         thinking = chat_kwargs.get("thinking", None)
         enable_thinking = chat_kwargs.get("enable_thinking", None)
         self.thinking_enabled = (
@@ -165,12 +160,10 @@ class KimiK2Parser(ParserEngine):
             if thinking is None and enable_thinking is None
             else bool(thinking) or bool(enable_thinking)
         )
-        kwargs.setdefault(
-            "parser_engine_config",
-            kimi_k2_config(thinking=self.thinking_enabled),
-        )
-        super().__init__(tokenizer, tools, **kwargs)
+        return kimi_k2_config(thinking=self.thinking_enabled)
 
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         vocab = self.vocab
         self._start_token_id = vocab.get(THINK_START)
         self._end_token_id = vocab.get(THINK_END)

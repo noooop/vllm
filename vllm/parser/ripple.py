@@ -31,7 +31,6 @@ from vllm.parser.engine.parser_engine_config import (
 from vllm.parser.utils import extract_json_member_object
 
 if TYPE_CHECKING:
-    from vllm.tokenizers import TokenizerLike
     from vllm.tool_parsers.abstract_tool_parser import Tool
 
 THINK_START = "<think>"
@@ -104,14 +103,8 @@ def ripple_config() -> ParserEngineConfig:
 class RippleParser(ParserEngine):
     CONFIG_NAME = "ripple"
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        kwargs.setdefault("parser_engine_config", ripple_config())
-        super().__init__(tokenizer, tools, **kwargs)
+    def _build_config(self) -> ParserEngineConfig:
+        return ripple_config()
 
     @property
     def reasoning_end_str(self) -> str:

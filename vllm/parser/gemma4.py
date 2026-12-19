@@ -17,6 +17,7 @@ import json
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from vllm.parser.params import ParserParams
 from vllm.entrypoints.generate.base.protocol import DeltaMessage
 from vllm.logger import init_logger
 from vllm.parser.engine.events import EventType, SemanticEvent
@@ -474,16 +475,13 @@ class Gemma4Parser(ParserEngine):
     - Detects `<|tool_call>` token as implicit reasoning end
     """
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
+    def _build_config(self) -> ParserEngineConfig:
+        chat_kwargs = self.parser_params.chat_template_kwargs
         thinking = chat_kwargs.get("enable_thinking", False)
-        kwargs.setdefault("parser_engine_config", gemma4_config(thinking=thinking))
-        super().__init__(tokenizer, tools, **kwargs)
+        return gemma4_config(thinking=thinking)
+
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         vocab = self.vocab
         self._tool_call_token_id: int | None = vocab.get("<|tool_call>")
         self._new_turn_token_id: int | None = vocab.get("<|turn>")

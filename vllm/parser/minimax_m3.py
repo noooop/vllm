@@ -33,6 +33,7 @@ from vllm.parser.engine.parser_engine_config import (
     ParserState,
     Transition,
 )
+from vllm.parser.params import ParserParams
 from vllm.tool_parsers.utils import (
     coerce_to_schema_type,
     extract_types_from_schema,
@@ -45,7 +46,6 @@ if TYPE_CHECKING:
     )
     from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
     from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 NAMESPACE = "]<]minimax[>["
 TOOL_CALL_START = f"{NAMESPACE}<tool_call>"
@@ -268,14 +268,11 @@ def minimax_m3_config() -> ParserEngineConfig:
 class MinimaxM3Parser(ParserEngine):
     """MiniMax M3 tool-call parser backed by the declarative parser engine."""
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        kwargs.setdefault("parser_engine_config", minimax_m3_config())
-        super().__init__(tokenizer, tools, **kwargs)
+    def _build_config(self) -> ParserEngineConfig:
+        return minimax_m3_config()
+
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         self._arg_converter = self._convert_args
 
     def adjust_request(

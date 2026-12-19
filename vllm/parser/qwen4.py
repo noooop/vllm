@@ -15,6 +15,7 @@ import functools
 from typing import TYPE_CHECKING
 
 from vllm.parser.engine.parser_engine_config import ParserEngineConfig, ParserState
+from vllm.parser.engine.parser_engine_config import ParserEngineConfig
 from vllm.parser.qwen3 import Qwen3Parser, qwen3_config
 
 if TYPE_CHECKING:
@@ -22,8 +23,6 @@ if TYPE_CHECKING:
         ChatCompletionRequest,
     )
     from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
-    from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 
 @functools.cache
@@ -42,20 +41,14 @@ def qwen4_config(thinking: bool) -> ParserEngineConfig:
 class Qwen4Parser(Qwen3Parser):
     CONFIG_NAME = "qwen4"
 
-    def __init__(
-        self,
-        tokenizer: "TokenizerLike",
-        tools: "list[Tool] | None" = None,
-        **kwargs,
-    ) -> None:
-        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
+    def _build_config(self) -> ParserEngineConfig:
+        chat_kwargs = self.parser_params.chat_template_kwargs
         # Same precedence as `Qwen4Renderer`: `thinking` overrides `enable_thinking`.
         toggle = chat_kwargs.get("thinking", chat_kwargs.get("enable_thinking"))
         effort = chat_kwargs.get("reasoning_effort")
         thinking = toggle is not False and effort not in ("off", "none")
-        kwargs.setdefault("parser_engine_config", qwen4_config(thinking))
-        super().__init__(tokenizer, tools, **kwargs)
         self.thinking_enabled = thinking
+        return qwen4_config(thinking)
 
     def adjust_request(
         self, request: "ChatCompletionRequest | ResponsesRequest"

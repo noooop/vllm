@@ -48,6 +48,7 @@ from vllm.parser.engine.parser_engine_config import (
     ParserState,
     Transition,
 )
+from vllm.parser.params import ParserParams
 from vllm.parser.utils import extract_json_member_object, json_member_value_extender
 from vllm.renderers.inkling_encoding import (
     AUDIO_END,
@@ -74,7 +75,6 @@ from vllm.v1.token_buffer import rfind_tokens
 if TYPE_CHECKING:
     from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
     from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 INKLING_SPECIAL_TOKENS = (
     MESSAGE_MODEL,
@@ -261,14 +261,11 @@ def inkling_config() -> ParserEngineConfig:
 class InklingParser(ParserEngine):
     CONFIG_NAME = "inkling"
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        kwargs.setdefault("parser_engine_config", inkling_config())
-        super().__init__(tokenizer, tools, **kwargs)
+    def _build_config(self) -> ParserEngineConfig:
+        return inkling_config()
+
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         # Inkling2 spells <|content_xml|> natively and has no audio tokens.
         # Its prompts end between messages: the model opens its own turn.
         vocab = self.vocab
@@ -304,7 +301,7 @@ class InklingParser(ParserEngine):
         prefix = None
         if (
             isinstance(request, ChatCompletionRequest)
-            and self.chat_params.continue_final_message
+            and self.parser_params.continue_final_message
             and request.messages
         ):
             prefix = continuation_prefix(request.messages[-1])

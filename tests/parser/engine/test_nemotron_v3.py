@@ -23,6 +23,7 @@ from tests.parser.engine.streaming_helpers import (
 from vllm.entrypoints.openai.chat_completion.protocol import (
     ChatCompletionRequest,
 )
+from vllm.parser import ParserParams
 from vllm.parser.nemotron_v3 import NemotronV3Parser
 from vllm.renderers.params import ChatParams
 
@@ -55,9 +56,22 @@ def parser():
 
 
 class TestNemotronSwap:
+    def test_chat_params_override_deprecated_kwargs(self):
+        params = ChatParams(chat_template_kwargs={"enable_thinking": False})
+        with pytest.warns(DeprecationWarning, match="chat_template_kwargs") as caught:
+            parser = NemotronV3Parser(
+                make_mock_tokenizer(_VOCAB),
+                parser_params=ParserParams(params),
+                chat_template_kwargs={"enable_thinking": True},
+            )
+        assert len(caught) == 1
+        assert parser.chat_params is params
+
     def test_resolved_thinking_disabled_keeps_think_tags_as_content(self):
         params = ChatParams(chat_template_kwargs={"enable_thinking": False})
-        parser = NemotronV3Parser(make_mock_tokenizer(_VOCAB), chat_params=params)
+        parser = NemotronV3Parser(
+            make_mock_tokenizer(_VOCAB), parser_params=ParserParams(params)
+        )
         request = ChatCompletionRequest(messages=[{"role": "user", "content": "Hi"}])
         text = "Literal </think> marker"
         assert parser.extract_reasoning(text, request) == (None, text)

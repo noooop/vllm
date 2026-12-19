@@ -15,14 +15,9 @@ from __future__ import annotations
 
 import functools
 from dataclasses import replace
-from typing import TYPE_CHECKING
 
 from vllm.parser.engine.parser_engine_config import ParserEngineConfig
 from vllm.parser.qwen3 import CHATML_TURN_BOUNDARIES, Qwen3Parser, qwen3_config
-
-if TYPE_CHECKING:
-    from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 
 @functools.cache
@@ -38,12 +33,6 @@ def step3p5_config() -> ParserEngineConfig:
 
 
 class Step3p5Parser(Qwen3Parser):
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        kwargs.setdefault("parser_engine_config", step3p5_config())
-        super().__init__(tokenizer, tools, **kwargs)
+    def _build_config(self) -> ParserEngineConfig:
         self.thinking_enabled = True
+        return step3p5_config()

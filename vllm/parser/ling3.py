@@ -10,12 +10,11 @@ treats `<tool_call>` as an implicit reasoning terminator.
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING
 
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
 from vllm.parser.engine.adapters import make_adapters
-from vllm.parser.engine.parser_engine import ParserEngine
+from vllm.parser.engine.parser_engine_config import ParserEngineConfig
 from vllm.parser.glm47_moe import (
     THINK_END,
     THINK_START,
@@ -23,21 +22,12 @@ from vllm.parser.glm47_moe import (
     glm47_moe_config,
 )
 
-if TYPE_CHECKING:
-    from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
-
 
 class Ling3Parser(Glm47MoeParser):
     """Ling3 parser backed by the GLM XML parser engine."""
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
+    def _build_config(self) -> ParserEngineConfig:
+        chat_kwargs = self.parser_params.chat_template_kwargs
         thinking = chat_kwargs.get("thinking", None)
         enable_thinking = chat_kwargs.get("enable_thinking", None)
         self.thinking_enabled = (
@@ -45,15 +35,10 @@ class Ling3Parser(Glm47MoeParser):
             if thinking is None and enable_thinking is None
             else bool(thinking) or bool(enable_thinking)
         )
-        parser_config = replace(
+        return replace(
             glm47_moe_config(thinking=self.thinking_enabled),
             name="ling3",
         )
-        kwargs.setdefault(
-            "parser_engine_config",
-            parser_config,
-        )
-        ParserEngine.__init__(self, tokenizer, tools, **kwargs)
 
     @property
     def reasoning_start_str(self) -> str:

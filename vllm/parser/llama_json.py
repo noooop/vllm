@@ -15,11 +15,11 @@ from vllm.parser.engine.parser_engine_config import (
     ToolCallBodyCollection,
     Transition,
 )
+from vllm.parser.params import ParserParams
 from vllm.parser.utils import extract_json_member_object
 
 if TYPE_CHECKING:
     from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
 
 TOOL_START = "<|python_tag|>"
 LLAMA_OUTPUT_END_TOKENS = (
@@ -111,14 +111,11 @@ def llama_json_config() -> ParserEngineConfig:
 class LlamaJsonParser(ParserEngine):
     CONFIG_NAME = "llama_json"
 
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        kwargs.setdefault("parser_engine_config", llama_json_config())
-        super().__init__(tokenizer, tools, **kwargs)
+    def _build_config(self) -> ParserEngineConfig:
+        return llama_json_config()
+
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
         self._tool_start_token_id = self.vocab.get(TOOL_START)
         # Some Llama templates omit TOOL_START and begin directly with JSON.
         self._at_output_start = True

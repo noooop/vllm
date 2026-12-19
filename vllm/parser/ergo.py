@@ -34,9 +34,6 @@ from vllm.tokenizers.ergo import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.abstract_tool_parser import Tool
-
 
 def _ergo_arg_converter(raw_args: str, partial: bool) -> str:
     args = extract_json_member_object(raw_args, "arguments")
@@ -95,14 +92,8 @@ def ergo_config() -> ParserEngineConfig:
 
 
 class ErgoParser(ParserEngine):
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        **kwargs,
-    ) -> None:
-        kwargs.setdefault("parser_engine_config", ergo_config())
-        super().__init__(tokenizer, tools, **kwargs)
+    def _build_config(self) -> ParserEngineConfig:
+        return ergo_config()
 
     def adjust_initial_state_from_prompt(self, prompt_token_ids: Sequence[int]) -> None:
         """Start in content when the prompt tail closes reasoning (thinking

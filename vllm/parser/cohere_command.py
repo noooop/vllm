@@ -42,6 +42,7 @@ from vllm.entrypoints.generate.base.protocol import (
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.exceptions import VLLMValidationError
 from vllm.parser.abstract_parser import DelegatingParser
+from vllm.parser.params import ParserParams
 from vllm.reasoning.cohere_command_reasoning_parser import (
     BaseCohereCommandReasoningParser,
 )
@@ -53,10 +54,8 @@ if TYPE_CHECKING:
     # Declared in melody's stub only; not exported at runtime.
     from cohere_melody import FilterCitation, Source
 
-    from vllm.config import ModelConfig
     from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
     from vllm.tokenizers import TokenizerLike
-    from vllm.tool_parsers.utils import Tool
 
 PositionToSource = Mapping[tuple[int, int], CitationSource]
 
@@ -477,16 +476,9 @@ def _melody_citations_to_vllm(
 
 
 class CohereCommandParser(DelegatingParser):
-    def __init__(
-        self,
-        tokenizer: TokenizerLike,
-        tools: list[Tool] | None = None,
-        *args,
-        model_config: ModelConfig | None = None,
-        **kwargs,
-    ):
-        super().__init__(tokenizer, tools, *args, model_config=model_config, **kwargs)
-        self._model_config = model_config
+    def __init__(self, tokenizer: TokenizerLike, parser_params: ParserParams) -> None:
+        super().__init__(tokenizer, parser_params)
+        self._model_config = parser_params.model_config
         self.start_token_id = tokenizer.convert_tokens_to_ids("<|START_THINKING|>")
         self.end_token_id = tokenizer.convert_tokens_to_ids("<|END_THINKING|>")
         shim = self._reasoning_parser or self._tool_parser
@@ -502,7 +494,7 @@ class CohereCommandParser(DelegatingParser):
         # Melody may emit a tool-call id before the function name; hold it until
         # the first name delta so clients receive both together.
         self._pending_tool_ids: dict[int, str] = {}
-        raw_map = self.chat_params.chat_template_kwargs.get(POSITION_TO_SOURCE_KEY)
+        raw_map = self.parser_params.chat_template_kwargs.get(POSITION_TO_SOURCE_KEY)
         self._position_to_source: PositionToSource | None = (
             raw_map if isinstance(raw_map, Mapping) else None
         )
