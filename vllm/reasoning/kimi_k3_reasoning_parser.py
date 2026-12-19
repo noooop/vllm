@@ -37,7 +37,9 @@ import regex as re
 from transformers import PreTrainedTokenizerBase
 
 from vllm.entrypoints.generate.base.protocol import DeltaMessage
+from vllm.parser.utils import get_parser_chat_params
 from vllm.reasoning import ReasoningParser
+from vllm.renderers.params import ChatParams
 from vllm.v1.token_buffer import rfind_token_sequences
 
 if TYPE_CHECKING:
@@ -85,7 +87,14 @@ _THINK_CLOSE, _RESPONSE_OPEN, _RESPONSE_CLOSE = range(3)
 class KimiK3ReasoningParser(ReasoningParser):
     """Reasoning parser for the Kimi K3 (XTML) think channel."""
 
-    def __init__(self, tokenizer: PreTrainedTokenizerBase, *args, **kwargs):
+    def __init__(
+        self,
+        tokenizer: PreTrainedTokenizerBase,
+        *args,
+        chat_params: ChatParams | None = None,
+        **kwargs,
+    ) -> None:
+        self.chat_params = get_parser_chat_params(chat_params, kwargs)
         super().__init__(tokenizer)
 
         if not self.model_tokenizer:
@@ -95,7 +104,7 @@ class KimiK3ReasoningParser(ReasoningParser):
             )
 
         # thinking can be disabled via chat_template_kwargs -> identity fallthrough
-        chat_kwargs = kwargs.get("chat_template_kwargs", {}) or {}
+        chat_kwargs = self.chat_params.chat_template_kwargs
         thinking = chat_kwargs.get("thinking", None)
         if thinking is None:
             thinking = chat_kwargs.get("enable_thinking", True)

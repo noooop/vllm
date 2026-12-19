@@ -22,6 +22,7 @@ from vllm.entrypoints.openai.chat_completion.protocol import (
 )
 from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
 from vllm.logger import init_logger
+from vllm.renderers.params import ChatParams
 from vllm.tokenizers import TokenizerLike
 from vllm.tool_parsers.abstract_tool_parser import Tool, ToolParser
 from vllm.tool_parsers.utils import (
@@ -87,8 +88,11 @@ class K2HorizonToolParser(ToolParser):
         self,
         tokenizer: TokenizerLike,
         tools: list[Tool] | None = None,
+        *,
+        chat_params: ChatParams | None = None,
     ) -> None:
         super().__init__(tokenizer, tools)
+        self.chat_params = chat_params
         self.tool_format = "xml"
         self._stream_text = ""
         self._stream_cursor = 0
@@ -97,15 +101,18 @@ class K2HorizonToolParser(ToolParser):
         self._pending_content = ""
         self._content_seen = False
 
-    @classmethod
-    def _request_tool_format(cls, request: ToolParserRequest) -> str:
-        chat_template_kwargs = request.chat_template_kwargs or {}
+    def _request_tool_format(self, request: ToolParserRequest) -> str:
+        chat_template_kwargs = (
+            self.chat_params.chat_template_kwargs
+            if self.chat_params is not None
+            else request.chat_template_kwargs or {}
+        )
         tool_format = chat_template_kwargs.get("tool_call_format", "xml")
         if (
             not isinstance(tool_format, str)
-            or tool_format not in cls._SUPPORTED_TOOL_FORMATS
+            or tool_format not in self._SUPPORTED_TOOL_FORMATS
         ):
-            supported = ", ".join(sorted(cls._SUPPORTED_TOOL_FORMATS))
+            supported = ", ".join(sorted(self._SUPPORTED_TOOL_FORMATS))
             raise ValueError(
                 f"Unsupported tool_call_format {tool_format!r}. "
                 f"Supported values: {supported}."

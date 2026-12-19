@@ -55,6 +55,7 @@ from vllm.logger import init_logger
 from vllm.logprobs import Logprob, PromptLogprobs
 from vllm.outputs import CompletionOutput
 from vllm.parser import Parser
+from vllm.renderers.params import ChatParams
 from vllm.tokenizers import TokenizerLike
 from vllm.tokenizers.detokenizer_utils import (
     INITIAL_INCREMENTAL_DETOKENIZATION_OFFSET,
@@ -285,10 +286,10 @@ class OnlineDerenderer:
             skip_special_tokens=skip_special,
         )
 
-        chat_template_kwargs = (
-            self.online_renderer.effective_chat_template_kwargs(chat_request)
+        chat_params = (
+            self.online_renderer.effective_chat_params(chat_request)
             if has_parser and chat_request is not None
-            else {}
+            else None
         )
         # Like the coupled chat endpoint, hide per-token metadata (logprobs,
         # token ids) when a parser is configured and reasoning is hidden:
@@ -338,13 +339,13 @@ class OnlineDerenderer:
             )
 
             if has_parser:
-                assert chat_request is not None
+                assert chat_request is not None and chat_params is not None
                 message, choice_reasoning_tokens = self._parse_and_assemble(
                     tokenizer,
                     decoded_text,
                     choice.token_ids,
                     chat_request,
-                    chat_template_kwargs,
+                    chat_params,
                     # The engine's ids are the full prompt; the caller's may
                     # be a suffix.
                     generate_response.prompt_token_ids or prompt_token_ids,
@@ -419,9 +420,14 @@ class OnlineDerenderer:
         tokenizer = self.renderer.get_tokenizer()
         results: list[tuple[ChatMessage, str]] = []
         role = self._response_role(chat_request)
+        chat_params = (
+            ChatParams(chat_template_kwargs=chat_request.chat_template_kwargs or {})
+            if self.parser is not None and chat_request is not None
+            else None
+        )
         reasoning_tokens = 0
         for output in outputs:
-            if self.parser is None or chat_request is None:
+            if chat_params is None or chat_request is None:
                 message = ChatMessage(role=role, content=output.text)
             else:
                 message, choice_reasoning_tokens = self._parse_and_assemble(
@@ -429,7 +435,7 @@ class OnlineDerenderer:
                     output.text,
                     output.token_ids,
                     chat_request,
-                    chat_request.chat_template_kwargs or {},
+                    chat_params,
                     prompt_token_ids,
                     role,
                     history_tool_call_count=history_tool_call_cnt,
@@ -508,7 +514,9 @@ class OnlineDerenderer:
         parser = self.parser(
             self.renderer.get_tokenizer(),
             chat_request.tools,
-            chat_template_kwargs=chat_request.chat_template_kwargs or {},
+            chat_params=ChatParams(
+                chat_template_kwargs=chat_request.chat_template_kwargs or {}
+            ),
             model_config=self.model_config,
         )
         parser.set_history_tool_call_count(history_tool_call_cnt)
@@ -525,7 +533,7 @@ class OnlineDerenderer:
         text: str,
         token_ids: Sequence[int],
         chat_request: ChatCompletionRequest,
-        chat_template_kwargs: dict[str, Any],
+        chat_params: ChatParams,
         prompt_token_ids: list[int] | None,
         role: str,
         history_tool_call_count: int | None = None,
@@ -538,7 +546,7 @@ class OnlineDerenderer:
             token_ids: Output token IDs the text was decoded from.
             chat_request: Request supplying tools, `tool_choice` and
                 `include_reasoning`.
-            chat_template_kwargs: Already resolved template kwargs.
+            chat_params: Resolved rendering parameters.
             prompt_token_ids: Prompt token IDs, if known.
             role: Role of the returned message.
             history_tool_call_count: Tool calls in the conversation, for
@@ -555,7 +563,7 @@ class OnlineDerenderer:
         parser = self.parser(
             tokenizer,
             chat_request.tools,
-            chat_template_kwargs=chat_template_kwargs,
+            chat_params=chat_params,
             model_config=self.model_config,
         )
         if prompt_token_ids is not None:
@@ -868,12 +876,11 @@ class OnlineDerenderer:
         top_limit = _chat_top_logprobs_limit(chat_request)
         return_tokens_as_token_ids = self._return_tokens_as_token_ids(chat_request)
 
+        chat_params = self.online_renderer.effective_chat_params(chat_request)
         parser = parser_cls(
             tokenizer,
             chat_request.tools,
-            chat_template_kwargs=self.online_renderer.effective_chat_template_kwargs(
-                chat_request
-            ),
+            chat_params=chat_params,
             model_config=self.model_config,
         )
         processor = ChatStreamProcessor(

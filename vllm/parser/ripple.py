@@ -110,8 +110,6 @@ class RippleParser(ParserEngine):
         tools: list[Tool] | None = None,
         **kwargs,
     ) -> None:
-        # The chat template has no thinking switch.
-        kwargs.pop("chat_template_kwargs", None)
         kwargs.setdefault("parser_engine_config", ripple_config())
         super().__init__(tokenizer, tools, **kwargs)
 

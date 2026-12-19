@@ -480,7 +480,7 @@ class Gemma4Parser(ParserEngine):
         tools: list[Tool] | None = None,
         **kwargs,
     ) -> None:
-        chat_kwargs = kwargs.get("chat_template_kwargs", {}) or {}
+        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
         thinking = chat_kwargs.get("enable_thinking", False)
         kwargs.setdefault("parser_engine_config", gemma4_config(thinking=thinking))
         super().__init__(tokenizer, tools, **kwargs)

@@ -44,6 +44,7 @@ from vllm.parser.inkling import (
 )
 from vllm.parser.parser_manager import ParserManager
 from vllm.parser.utils import JsonMemberScan, extract_json_member_object
+from vllm.renderers.params import ChatParams
 from vllm.sampling_params import SamplingParams
 from vllm.v1.structured_output.backend_xgrammar import validate_xgrammar_grammar
 
@@ -1383,13 +1384,25 @@ class TestInkling2:
             f'{MSG_MODEL}{TEXT_START}{{"a": 1}}{END_MESSAGE}',
         )
 
-    def test_json_response_format_continues_empty_answer(self, parser):
+    def test_json_response_format_continues_empty_answer(self, mock_tokenizer):
+        params = ChatParams(chat_template_kwargs={"continue_final_message": True})
+        parser = InklingParser(mock_tokenizer, chat_params=params)
         matcher = self._json_grammar_matcher(parser, assistant="")
         assert self._accepts(matcher, f"{{}}{END_MESSAGE}")
 
-    def test_json_response_format_rejects_nonempty_continuation(self, parser):
+    @pytest.mark.parametrize("raw_continue", [True, False])
+    @pytest.mark.parametrize(
+        "parser_cls", [InklingParser, _ToolOnlyInklingParser, _TwoPassInklingParser]
+    )
+    def test_resolved_continuation_controls_grammar(
+        self, mock_tokenizer, parser_cls, raw_continue
+    ):
+        request = self._json_request(assistant="{")
+        request.continue_final_message = raw_continue
+        params = ChatParams(chat_template_kwargs={"continue_final_message": True})
+        parser = parser_cls(mock_tokenizer, chat_params=params)
         with pytest.raises(ValueError, match="nonempty assistant message"):
-            parser.adjust_request(self._json_request(assistant="{"))
+            parser.adjust_request(request)
 
     @pytest.mark.parametrize(
         "output",

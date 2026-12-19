@@ -10,6 +10,7 @@ from vllm.entrypoints.generate.base.protocol import DeltaMessage
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
 from vllm.parser.parser_manager import ParserManager
+from vllm.renderers.params import ChatParams
 from vllm.tool_parsers import ToolParserManager
 from vllm.tool_parsers.k2_horizon_tool_parser import K2HorizonToolParser
 
@@ -258,6 +259,22 @@ def test_auto_required_and_named_use_ifm_parser(tokenizer, tool_choice):
     assert content is None
     assert tool_calls is not None
     assert json.loads(tool_calls[0].arguments) == {"enabled": True}
+
+
+def test_delegating_parser_uses_resolved_tool_format(tokenizer):
+    request = _request()
+    parser_cls = ParserManager.get_parser(
+        tool_parser_name="k2_horizon", enable_auto_tools=True
+    )
+    assert parser_cls is not None
+    params = ChatParams(chat_template_kwargs={"tool_call_format": "json"})
+    parser = parser_cls(tokenizer, request.tools, chat_params=params)
+    parser.adjust_request(request)
+    _, content, calls = parser.parse(
+        _group(_json_call("ping", {})), request, enable_auto_tools=True
+    )
+    assert content is None
+    assert calls and calls[0].name == "ping"
 
 
 def test_unknown_or_wrong_named_tool_fails_closed(tokenizer):

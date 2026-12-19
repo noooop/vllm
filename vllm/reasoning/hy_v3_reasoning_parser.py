@@ -6,8 +6,10 @@ from typing import TYPE_CHECKING
 
 from vllm.entrypoints.generate.base.protocol import DeltaMessage
 from vllm.logger import init_logger
+from vllm.parser.utils import get_parser_chat_params
 from vllm.reasoning.basic_parsers import BaseThinkingReasoningParser
 from vllm.reasoning.identity_reasoning_parser import IdentityReasoningParser
+from vllm.renderers.params import ChatParams
 from vllm.tokenizers import TokenizerLike
 
 if TYPE_CHECKING:
@@ -25,7 +27,14 @@ class HYV3ReasoningParser(BaseThinkingReasoningParser):
     This parser extracts the reasoning content from the model output.
     """
 
-    def __init__(self, tokenizer: TokenizerLike, *args, **kwargs):
+    def __init__(
+        self,
+        tokenizer: TokenizerLike,
+        *args,
+        chat_params: ChatParams | None = None,
+        **kwargs,
+    ) -> None:
+        self.chat_params = get_parser_chat_params(chat_params, kwargs)
         init_kwargs = getattr(tokenizer, "init_kwargs", None) or {}
         self.suffix: str = init_kwargs.get("token_suffix") or ""
         super().__init__(tokenizer, *args, **kwargs)
@@ -36,7 +45,7 @@ class HYV3ReasoningParser(BaseThinkingReasoningParser):
         # at the outer level of the chat message.
         # Otherwise, If both are empty, assign "no_think".
 
-        chat_kwargs = kwargs.get("chat_template_kwargs", {}) or {}
+        chat_kwargs = self.chat_params.chat_template_kwargs
         reasoning_effort = (
             chat_kwargs.get("reasoning_effort")
             or kwargs.get("reasoning_effort")

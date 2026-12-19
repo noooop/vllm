@@ -269,7 +269,7 @@ class MiniCPMVParser(Qwen3Parser):
         tools: list[Tool] | None = None,
         **kwargs,
     ) -> None:
-        chat_kwargs = kwargs.get("chat_template_kwargs", {}) or {}
+        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
         # The chat template emits `<think>` unless `enable_thinking` is
         # explicitly false, so the grammar must default to thinking too, or the
         # reasoning span is misread as content.

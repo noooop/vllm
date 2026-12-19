@@ -157,7 +157,7 @@ class KimiK2Parser(ParserEngine):
         tools: list[Tool] | None = None,
         **kwargs,
     ) -> None:
-        chat_kwargs = kwargs.get("chat_template_kwargs", {}) or {}
+        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
         thinking = chat_kwargs.get("thinking", None)
         enable_thinking = chat_kwargs.get("enable_thinking", None)
         self.thinking_enabled = (

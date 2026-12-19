@@ -5,7 +5,9 @@ from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 
 from vllm.entrypoints.generate.base.protocol import DeltaMessage
+from vllm.parser.utils import get_parser_chat_params
 from vllm.reasoning.basic_parsers import BaseThinkingReasoningParser
+from vllm.renderers.params import ChatParams
 from vllm.v1.token_buffer import rfind_token_sequences, rfind_tokens
 
 if TYPE_CHECKING:
@@ -36,14 +38,21 @@ class MiniMaxM3ReasoningParser(BaseThinkingReasoningParser):
     def end_token(self) -> str:
         return "</mm:think>"
 
-    def __init__(self, tokenizer, *args, **kwargs):
+    def __init__(
+        self,
+        tokenizer,
+        *args,
+        chat_params: ChatParams | None = None,
+        **kwargs,
+    ) -> None:
+        self.chat_params = get_parser_chat_params(chat_params, kwargs)
         super().__init__(tokenizer, *args, **kwargs)
         self._start_token_ids = self._encode_marker(self.start_token)
         self._end_token_ids = self._encode_marker(self.end_token)
         # The chat template opens every message, including the generation
         # prompt, with this token.
         self._message_begin_token_id = self.vocab.get("]~b]")
-        chat_kwargs = kwargs.get("chat_template_kwargs", {}) or {}
+        chat_kwargs = self.chat_params.chat_template_kwargs
         self._initial_in_reasoning = chat_kwargs.get("thinking_mode") == "enabled"
         self._reasoning_ended_streaming = False
         self._reasoning_active_streaming = self._initial_in_reasoning

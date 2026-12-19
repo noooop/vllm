@@ -89,6 +89,14 @@ def serving() -> OpenAIServingChatBatch:
     )
 
 
+def _prepare_requests(serving, request):
+    singles = (request.to_chat_completion_request(m) for m in request.messages)
+    return [
+        (single, serving.online_renderer.effective_chat_params(single))
+        for single in singles
+    ]
+
+
 @pytest.mark.asyncio
 @pytest.mark.skip_global_cleanup
 async def test_batched_echo_does_not_prepend_user_prompt(serving) -> None:
@@ -106,7 +114,7 @@ async def test_batched_echo_does_not_prepend_user_prompt(serving) -> None:
     )
 
     response = await serving.chat_completion_full_generator_batch(
-        request=request,
+        prepared_requests=_prepare_requests(serving, request),
         generators=[_generator(0, "ASSISTANT ANSWER")],
         request_id="req-echo",
         model_name="test-model",
@@ -138,7 +146,7 @@ async def test_batched_echo_prepends_matching_assistant_prefix(serving) -> None:
     )
 
     response = await serving.chat_completion_full_generator_batch(
-        request=request,
+        prepared_requests=_prepare_requests(serving, request),
         generators=[_generator(0, "ASSISTANT ANSWER")],
         request_id="req-echo-2",
         model_name="test-model",
@@ -303,7 +311,7 @@ async def test_batched_parser_receives_each_prompt_prefix(serving) -> None:
         ],
     )
     await serving.chat_completion_full_generator_batch(
-        request=request,
+        prepared_requests=_prepare_requests(serving, request),
         generators=[_generator(0, "one", [1]), _generator(1, "two", [2])],
         request_id="req-prefix",
         model_name="test-model",

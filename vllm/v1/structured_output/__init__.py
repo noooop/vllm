@@ -12,6 +12,7 @@ from vllm.config import VllmConfig
 from vllm.logger import init_logger
 from vllm.reasoning import ReasoningParserManager
 from vllm.tokenizers import cached_tokenizer_from_config
+from vllm.utils.func_utils import supports_kw
 from vllm.utils.import_utils import LazyLoader
 from vllm.v1.structured_output.backend_guidance import GuidanceBackend
 from vllm.v1.structured_output.backend_types import (
@@ -122,6 +123,15 @@ class StructuredOutputManager:
             # Lazily build the request-local parser so the structured-output
             # gate observes the same template kwargs used by the frontend.
             parser_kwargs = structured_req.reasoning_parser_kwargs or {}
+            if "chat_template_kwargs" in parser_kwargs and supports_kw(
+                self.reasoner_cls, "chat_params", allow_var_kwargs=False
+            ):
+                from vllm.renderers.params import ChatParams
+
+                parser_kwargs = parser_kwargs.copy()
+                parser_kwargs["chat_params"] = ChatParams(
+                    chat_template_kwargs=parser_kwargs.pop("chat_template_kwargs") or {}
+                )
             structured_req.reasoner = self.reasoner_cls(
                 tokenizer=self.tokenizer,
                 **parser_kwargs,

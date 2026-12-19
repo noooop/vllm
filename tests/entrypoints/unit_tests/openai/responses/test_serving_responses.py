@@ -1484,7 +1484,7 @@ async def test_reasoning_tokens_counted_for_text_reasoning_model(monkeypatch):
     response_parser = serving._make_response_parser(
         request,
         tokenizer,
-        serving.online_renderer.effective_chat_template_kwargs(request),
+        serving.online_renderer.effective_chat_params(request),
     )
 
     # Build a SimpleContext with thinking tokens in the output.
@@ -2671,7 +2671,9 @@ async def test_streaming_parallel_tool_calls(
         stream=True,
     )
     context = SimpleContext(
-        response_parser=serving._make_response_parser(request, MagicMock(), {})
+        response_parser=serving._make_response_parser(
+            request, MagicMock(), serving.online_renderer.effective_chat_params(request)
+        )
     )
     args = [f'{{"city": "{city}"}}' for city in ("Paris", "Berlin", "Tokyo")]
 

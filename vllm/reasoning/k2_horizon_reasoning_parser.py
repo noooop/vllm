@@ -6,7 +6,9 @@ from collections.abc import Iterable, Sequence
 from vllm.entrypoints.generate.base.protocol import DeltaMessage
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
+from vllm.parser.utils import get_parser_chat_params
 from vllm.reasoning.deepseek_r1_reasoning_parser import DeepSeekR1ReasoningParser
+from vllm.renderers.params import ChatParams
 from vllm.tokenizers import TokenizerLike
 from vllm.tool_parsers.utils import partial_tag_overlap
 from vllm.v1.token_buffer import rfind_tokens
@@ -22,8 +24,15 @@ class K2HorizonReasoningParser(DeepSeekR1ReasoningParser):
         "low": ("<ifm|think_faster>", "</ifm|think_faster>"),
     }
 
-    def __init__(self, tokenizer: TokenizerLike, *args, **kwargs) -> None:
-        chat_template_kwargs = kwargs.get("chat_template_kwargs", {}) or {}
+    def __init__(
+        self,
+        tokenizer: TokenizerLike,
+        *args,
+        chat_params: ChatParams | None = None,
+        **kwargs,
+    ) -> None:
+        self.chat_params = get_parser_chat_params(chat_params, kwargs)
+        chat_template_kwargs = self.chat_params.chat_template_kwargs
         effort = chat_template_kwargs.get("reasoning_effort", "high")
         if not isinstance(effort, str) or effort not in self._EFFORT_TOKENS:
             supported = ", ".join(self._EFFORT_TOKENS)

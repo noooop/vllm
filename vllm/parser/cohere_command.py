@@ -502,8 +502,7 @@ class CohereCommandParser(DelegatingParser):
         # Melody may emit a tool-call id before the function name; hold it until
         # the first name delta so clients receive both together.
         self._pending_tool_ids: dict[int, str] = {}
-        ctk = kwargs.get("chat_template_kwargs") or {}
-        raw_map = ctk.get(POSITION_TO_SOURCE_KEY)
+        raw_map = self.chat_params.chat_template_kwargs.get(POSITION_TO_SOURCE_KEY)
         self._position_to_source: PositionToSource | None = (
             raw_map if isinstance(raw_map, Mapping) else None
         )

@@ -91,6 +91,7 @@ from vllm.renderers.online_renderer import (
     ResponsesPreviousMessages,
     ResponsesRenderResult,
 )
+from vllm.renderers.params import ChatParams
 from vllm.sampling_params import SamplingParams, StructuredOutputsParams
 from vllm.tokenizers import TokenizerLike
 from vllm.utils import random_uuid
@@ -197,14 +198,14 @@ class OpenAIServingResponses(GenerateBaseServing):
         self,
         request: ResponsesRequest,
         tokenizer: TokenizerLike,
-        chat_template_kwargs: dict[str, Any],
+        chat_params: ChatParams,
     ) -> Parser | None:
         if self.parser is None:
             return None
         return self.parser(
             tokenizer,
             request.tools,
-            chat_template_kwargs=chat_template_kwargs,
+            chat_params=chat_params,
             model_config=self.model_config,
         )
 
@@ -418,11 +419,9 @@ class OpenAIServingResponses(GenerateBaseServing):
             session_id = self._get_session_id(request, raw_request)
             data_parallel_rank = self._get_data_parallel_rank(raw_request)
 
-            chat_template_kwargs = self.online_renderer.effective_chat_template_kwargs(
-                request
-            )
+            chat_params = self.online_renderer.effective_chat_params(request)
             response_parser = self._make_response_parser(
-                request, tokenizer, chat_template_kwargs
+                request, tokenizer, chat_params
             )
             if response_parser is not None:
                 prompt_token_ids = self._extract_prompt_components(
@@ -465,7 +464,7 @@ class OpenAIServingResponses(GenerateBaseServing):
                 and context.response_parser.reasoning_parser is not None
             ):
                 reasoning_parser_kwargs = {
-                    "chat_template_kwargs": chat_template_kwargs,
+                    "chat_template_kwargs": chat_params.chat_template_kwargs,
                 }
                 if (
                     isinstance(

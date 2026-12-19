@@ -129,7 +129,6 @@ class DeepSeekV32Parser(ParserEngine):
         tools: list[Tool] | None = None,
         **kwargs,
     ) -> None:
-        kwargs.pop("chat_template_kwargs", None)
         super().__init__(
             tokenizer,
             tools,

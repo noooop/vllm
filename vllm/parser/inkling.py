@@ -302,8 +302,10 @@ class InklingParser(ParserEngine):
             for token in (MESSAGE_MODEL, CONTENT_TEXT, CONTENT_THINKING, END_MESSAGE)
         )
         prefix = None
-        if isinstance(request, ChatCompletionRequest) and (
-            request.continue_final_message and request.messages
+        if (
+            isinstance(request, ChatCompletionRequest)
+            and self.chat_params.continue_final_message
+            and request.messages
         ):
             prefix = continuation_prefix(request.messages[-1])
         if prefix:

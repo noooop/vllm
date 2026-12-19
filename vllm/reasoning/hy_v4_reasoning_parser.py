@@ -10,7 +10,9 @@ import regex as re
 
 from vllm.entrypoints.generate.base.protocol import DeltaMessage
 from vllm.logger import init_logger
+from vllm.parser.utils import get_parser_chat_params
 from vllm.reasoning import ReasoningParser
+from vllm.renderers.params import ChatParams
 from vllm.tokenizers import TokenizerLike
 
 if TYPE_CHECKING:
@@ -250,7 +252,14 @@ class HYV4ReasoningParser(ReasoningParser):
 
     engine_based_streaming: bool = True
 
-    def __init__(self, tokenizer: TokenizerLike, *args, **kwargs):
+    def __init__(
+        self,
+        tokenizer: TokenizerLike,
+        *args,
+        chat_params: ChatParams | None = None,
+        **kwargs,
+    ) -> None:
+        self.chat_params = get_parser_chat_params(chat_params, kwargs)
         super().__init__(tokenizer, *args, **kwargs)
 
         # Decide thinking vs no_think from the request; the extractor handles
@@ -259,7 +268,7 @@ class HYV4ReasoningParser(ReasoningParser):
         # template, which sets reasoning_effort='high' when the request omits
         # it -- defaulting to no_think here would return the whole
         # chain-of-thought (and a stray ``</think:SUF>``) as content.
-        chat_kwargs = kwargs.get("chat_template_kwargs", {}) or {}
+        chat_kwargs = self.chat_params.chat_template_kwargs
         reasoning_effort = chat_kwargs.get("reasoning_effort", None)
         if not reasoning_effort:
             reasoning_effort = (

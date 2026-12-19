@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from functools import cached_property
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import regex as re
 
@@ -31,7 +31,9 @@ from vllm.parser.engine.parser_engine_config import (
 )
 from vllm.parser.engine.streaming_parser_engine import StreamingParserEngine
 from vllm.parser.utils import JsonMemberScan
+from vllm.parser.utils import get_parser_chat_params
 from vllm.renderers.chat_utils import get_tool_call_id_type, make_tool_call_id
+from vllm.renderers.params import ChatParams
 from vllm.tool_parsers.utils import (
     coerce_to_schema_type,
     extract_types_from_schema,
@@ -156,6 +158,15 @@ class ParserEngine(Parser):
 
     _streaming_engine_cls: type[StreamingParserEngine] = StreamingParserEngine
 
+    @staticmethod
+    def _get_chat_params(kwargs: dict[str, Any]) -> ChatParams:
+        """Share the resolved settings with the model's engine config."""
+        if "chat_template_kwargs" not in kwargs:
+            return kwargs.get("chat_params") or ChatParams()
+        params = get_parser_chat_params(kwargs.get("chat_params"), kwargs)
+        kwargs["chat_params"] = params
+        return params
+
     def __init__(
         self,
         tokenizer: TokenizerLike,
@@ -163,9 +174,11 @@ class ParserEngine(Parser):
         *,
         parser_engine_config: ParserEngineConfig,
         model_config=None,
+        chat_params: ChatParams | None = None,
         **kwargs,
     ) -> None:
         self.model_tokenizer = tokenizer
+        self.chat_params = get_parser_chat_params(chat_params, kwargs)
         self._tools = tools
         self._stream_state = StreamState(
             tool_call_id_type=(

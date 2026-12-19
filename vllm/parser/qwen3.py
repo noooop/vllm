@@ -355,7 +355,7 @@ class Qwen3Parser(ParserEngine):
         tools: list[Tool] | None = None,
         **kwargs,
     ) -> None:
-        chat_kwargs = kwargs.get("chat_template_kwargs", {}) or {}
+        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
         thinking = chat_kwargs.get("enable_thinking", True)
         if "parser_engine_config" not in kwargs:
             kwargs["parser_engine_config"] = qwen3_config(

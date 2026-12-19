@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import warnings
 from collections.abc import Iterable, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from openai.types.responses import ResponseFunctionToolCall
 
@@ -12,9 +13,27 @@ from vllm.entrypoints.openai.responses.protocol import (
     ResponsesRequest,
 )
 from vllm.renderers.chat_utils import ChatCompletionMessageParam
+from vllm.renderers.params import ChatParams
 
 if TYPE_CHECKING:
     from vllm.parser.engine.parser_engine_config import ArgValueExtender
+
+
+def get_parser_chat_params(
+    chat_params: ChatParams | None, kwargs: dict[str, Any]
+) -> ChatParams:
+    """Accept the legacy parser keyword without reapplying renderer defaults."""
+    if "chat_template_kwargs" in kwargs:
+        warnings.warn(
+            "The parser argument `chat_template_kwargs` is deprecated. "
+            "Pass `chat_params=ChatParams(chat_template_kwargs=...)` instead.",
+            DeprecationWarning,
+            stacklevel=3,
+        )
+        template_kwargs = kwargs.pop("chat_template_kwargs")
+        if chat_params is None:
+            return ChatParams(chat_template_kwargs=template_kwargs or {})
+    return chat_params if chat_params is not None else ChatParams()
 
 
 def count_tool_calls(tool_calls: object) -> int:

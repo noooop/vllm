@@ -6,8 +6,10 @@ from typing import TYPE_CHECKING
 
 from transformers import PreTrainedTokenizerBase
 
+from vllm.parser.utils import get_parser_chat_params
 from vllm.reasoning import ReasoningParser
 from vllm.reasoning.deepseek_r1_reasoning_parser import DeepSeekR1ReasoningParser
+from vllm.renderers.params import ChatParams
 
 from .identity_reasoning_parser import IdentityReasoningParser
 
@@ -22,16 +24,26 @@ class DeepSeekV3ReasoningParser(ReasoningParser):
     IdentityReasoningParser based on `thinking` and `separate_reasoning`.
     """
 
-    def __init__(self, tokenizer: PreTrainedTokenizerBase, *args, **kwargs):
+    _default_thinking = False
+
+    def __init__(
+        self,
+        tokenizer: PreTrainedTokenizerBase,
+        *args,
+        chat_params: ChatParams | None = None,
+        **kwargs,
+    ) -> None:
+        self.chat_params = get_parser_chat_params(chat_params, kwargs)
         super().__init__(tokenizer, *args, **kwargs)
 
-        chat_kwargs = kwargs.get("chat_template_kwargs", {}) or {}
-        thinking = bool(chat_kwargs.get("thinking", False))
-        enable_thinking = bool(chat_kwargs.get("enable_thinking", False))
-        thinking = thinking or enable_thinking
+        chat_kwargs = self.chat_params.chat_template_kwargs
+        thinking = chat_kwargs.get("thinking")
+        enable_thinking = chat_kwargs.get("enable_thinking")
+        if thinking is None and enable_thinking is None:
+            thinking = self._default_thinking
 
         self._parser: ReasoningParser
-        if thinking:
+        if thinking or enable_thinking:
             self._parser = DeepSeekR1ReasoningParser(tokenizer, *args, **kwargs)
         else:
             self._parser = IdentityReasoningParser(tokenizer, *args, **kwargs)
@@ -85,12 +97,4 @@ class DeepSeekV3ReasoningParser(ReasoningParser):
 class DeepSeekV3ReasoningWithThinkingParser(DeepSeekV3ReasoningParser):
     """DeepSeekV3ReasoningParser that defaults to thinking mode."""
 
-    def __init__(self, tokenizer: PreTrainedTokenizerBase, *args, **kwargs):
-        chat_kwargs = kwargs.get("chat_template_kwargs", {}) or {}
-        thinking = chat_kwargs.get("thinking", None)
-        enable_thinking = chat_kwargs.get("enable_thinking", None)
-        if thinking is None and enable_thinking is None:
-            chat_kwargs["thinking"] = True
-            chat_kwargs["enable_thinking"] = True
-            kwargs["chat_template_kwargs"] = chat_kwargs
-        super().__init__(tokenizer, *args, **kwargs)
+    _default_thinking = True

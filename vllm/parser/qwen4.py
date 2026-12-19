@@ -48,15 +48,14 @@ class Qwen4Parser(Qwen3Parser):
         tools: "list[Tool] | None" = None,
         **kwargs,
     ) -> None:
-        chat_kwargs = dict(kwargs.get("chat_template_kwargs") or {})
+        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
         # Same precedence as `Qwen4Renderer`: `thinking` overrides `enable_thinking`.
         toggle = chat_kwargs.get("thinking", chat_kwargs.get("enable_thinking"))
         effort = chat_kwargs.get("reasoning_effort")
         thinking = toggle is not False and effort not in ("off", "none")
-        chat_kwargs["enable_thinking"] = thinking
-        kwargs["chat_template_kwargs"] = chat_kwargs
         kwargs.setdefault("parser_engine_config", qwen4_config(thinking))
         super().__init__(tokenizer, tools, **kwargs)
+        self.thinking_enabled = thinking
 
     def adjust_request(
         self, request: "ChatCompletionRequest | ResponsesRequest"

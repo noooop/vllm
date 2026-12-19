@@ -60,17 +60,10 @@ class GraniteThinkingParser(NemotronV3Parser):
         tools: list[Tool] | None = None,
         **kwargs,
     ) -> None:
-        chat_kwargs = kwargs.get("chat_template_kwargs", {}) or {}
+        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
         thinking = chat_kwargs.get("enable_thinking", True)
-        kwargs.pop("parser_engine_config", None)
-        Qwen3Parser.__init__(
-            self,
-            tokenizer,
-            tools,
-            parser_engine_config=granite_thinking_config(thinking=thinking),
-            **kwargs,
-        )
-        self._streamed_reasoning: list[str] = []
+        kwargs["parser_engine_config"] = granite_thinking_config(thinking=thinking)
+        super().__init__(tokenizer, tools, **kwargs)
         self._content_started = False
 
     @property

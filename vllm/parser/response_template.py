@@ -30,6 +30,7 @@ from vllm.parser.chat_parsing.response_templates import (
     load_response_template,
 )
 from vllm.parser.response_template_grammar import message_start_anchors
+from vllm.parser.utils import get_parser_chat_params
 from vllm.reasoning.abs_reasoning_parsers import ReasoningParser
 from vllm.renderers.chat_utils import make_tool_call_id
 from vllm.tool_parsers.abstract_tool_parser import ToolParser
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
         ChatCompletionRequest,
     )
     from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
+    from vllm.renderers.params import ChatParams
     from vllm.tokenizers import TokenizerLike
     from vllm.tool_parsers.abstract_tool_parser import Tool
 
@@ -355,12 +357,15 @@ class ResponseTemplateReasoningParser(ReasoningParser):
         tokenizer: TokenizerLike,
         *args,
         response_template: dict[str, Any] | None = None,
+        chat_params: ChatParams | None = None,
         **kwargs,
     ) -> None:
         super().__init__(tokenizer, *args, **kwargs)
         self.response_template = _serving_template(tokenizer, response_template)
-        chat_template_kwargs = kwargs.get("chat_template_kwargs") or {}
-        self._thinking_disabled = not chat_template_kwargs.get("enable_thinking", True)
+        self.chat_params = get_parser_chat_params(chat_params, kwargs)
+        self._thinking_disabled = not self.chat_params.chat_template_kwargs.get(
+            "enable_thinking", True
+        )
         self._reasoning_end_ids = _reasoning_end_ids(
             tokenizer, self.vocab, self.response_template
         )

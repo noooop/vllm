@@ -332,7 +332,7 @@ class DeepSeekV4Parser(ParserEngine):
         tools: list[Tool] | None = None,
         **kwargs,
     ) -> None:
-        chat_kwargs = kwargs.pop("chat_template_kwargs", None) or {}
+        chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
         thinking = bool(
             chat_kwargs.get("thinking") or chat_kwargs.get("enable_thinking")
         )

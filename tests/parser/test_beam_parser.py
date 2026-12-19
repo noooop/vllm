@@ -25,6 +25,7 @@ from vllm.parser.beam import BeamParser, BeamReasoningParser, BeamToolParser
 from vllm.parser.parser_manager import ParserManager
 from vllm.parser.response_template import ResponseTemplateParser
 from vllm.reasoning import ReasoningParserManager
+from vllm.renderers.params import ChatParams
 from vllm.tool_parsers import ToolParserManager
 
 # The `response_template` of the Beam checkpoints.
@@ -404,11 +405,12 @@ def test_forced_tool_calls_follow_the_template_grammar(tool_choice, text, calls)
         assert parse(text)[2] == calls
 
 
-def test_reasoning_may_be_skipped_when_thinking_is_disabled():
-    req = adjust(
-        chat_request(tool_choice="required"),
-        chat_template_kwargs={"enable_thinking": False},
-    )
+@pytest.mark.parametrize("resolved", [True, False])
+def test_reasoning_may_be_skipped_when_thinking_is_disabled(resolved):
+    template = {"enable_thinking": False}
+    params = ChatParams(chat_template_kwargs=template)
+    kwargs = {"chat_params": params} if resolved else {"chat_template_kwargs": template}
+    req = adjust(chat_request(tool_choice="required"), **kwargs)
 
     assert accepts(req, WEATHER_CALL)
     assert accepts(req, THOUGHT + WEATHER_CALL)

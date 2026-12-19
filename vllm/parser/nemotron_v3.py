@@ -52,14 +52,16 @@ class NemotronV3Parser(Qwen3Parser):
         tools: list[Tool] | None = None,
         **kwargs,
     ) -> None:
-        chat_kwargs = kwargs.get("chat_template_kwargs", {}) or {}
-        thinking = chat_kwargs.get("enable_thinking", True)
-        super().__init__(
-            tokenizer,
-            tools,
-            parser_engine_config=nemotron_v3_config(thinking=thinking),
-            **kwargs,
+        # Legacy reasoning adapters can be constructed without request settings.
+        self._use_request_kwargs = (
+            kwargs.get("chat_params") is None
+            and kwargs.get("chat_template_kwargs") is None
         )
+        if "parser_engine_config" not in kwargs:
+            chat_kwargs = self._get_chat_params(kwargs).chat_template_kwargs
+            thinking = chat_kwargs.get("enable_thinking", True)
+            kwargs["parser_engine_config"] = nemotron_v3_config(thinking=thinking)
+        super().__init__(tokenizer, tools, **kwargs)
         self._streamed_reasoning: list[str] = []
 
     def _reset(self, initial_state=None) -> None:
@@ -76,17 +78,15 @@ class NemotronV3Parser(Qwen3Parser):
             self._streamed_reasoning.append(delta.reasoning)
         return delta
 
-    @staticmethod
     def _should_force_content(
-        request: ChatCompletionRequest | ResponsesRequest,
+        self, request: ChatCompletionRequest | ResponsesRequest
     ) -> bool:
-        chat_template_kwargs = getattr(request, "chat_template_kwargs", None)
-        return bool(
-            chat_template_kwargs
-            and (
-                chat_template_kwargs.get("enable_thinking") is False
-                or chat_template_kwargs.get("force_nonempty_content") is True
-            )
+        kwargs = self.chat_params.chat_template_kwargs
+        if self._use_request_kwargs:
+            kwargs = getattr(request, "chat_template_kwargs", None) or {}
+        return (
+            kwargs.get("enable_thinking") is False
+            or kwargs.get("force_nonempty_content") is True
         )
 
     def get_streaming_fallback_content(

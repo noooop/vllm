@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     )
     from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
     from vllm.parser.engine.parser_engine import ParserEngine, ReasoningEnd
+    from vllm.renderers.params import ChatParams
     from vllm.tokenizers import TokenizerLike
     from vllm.tool_parsers.utils import Tool
 
@@ -44,8 +45,16 @@ class ParserEngineReasoningAdapter(ReasoningParser):
     _parser_engine_cls: type[ParserEngine]
     engine_based_streaming: bool = True
 
-    def __init__(self, tokenizer: TokenizerLike, *args, **kwargs) -> None:
+    def __init__(
+        self,
+        tokenizer: TokenizerLike,
+        *args,
+        chat_params: ChatParams | None = None,
+        **kwargs,
+    ) -> None:
         super().__init__(tokenizer, *args, **kwargs)
+        if chat_params is not None:
+            kwargs["chat_params"] = chat_params
         self._parser_engine = self._parser_engine_cls(tokenizer, **kwargs)  # type: ignore[call-arg]
         self._parser_engine_kwargs = kwargs
         self._counting_parser_engine: ParserEngine | None = None

@@ -117,7 +117,6 @@ class LlamaJsonParser(ParserEngine):
         tools: list[Tool] | None = None,
         **kwargs,
     ) -> None:
-        kwargs.pop("chat_template_kwargs", None)
         kwargs.setdefault("parser_engine_config", llama_json_config())
         super().__init__(tokenizer, tools, **kwargs)
         self._tool_start_token_id = self.vocab.get(TOOL_START)

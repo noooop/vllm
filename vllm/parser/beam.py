@@ -112,11 +112,10 @@ class BeamParser(ResponseTemplateParser):
 
     def __init__(self, *args, **kwargs) -> None:
         super().__init__(*args, **kwargs)
-        chat_template_kwargs = kwargs.get("chat_template_kwargs") or {}
         # From the message start, the grammar opens the message with non-empty
         # reasoning, unless the request turns thinking off.
         self._requires_reasoning = bool(
-            chat_template_kwargs.get("enable_thinking", True)
+            self.chat_params.chat_template_kwargs.get("enable_thinking", True)
         )
 
     def _constrain_request(
