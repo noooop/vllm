@@ -5,7 +5,7 @@ from http import HTTPStatus
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.engine.protocol import ErrorBody
 from vllm.entrypoints.serve.utils.api_utils import validate_json_request
 
 from ..token_in_token_out.protocol import (
@@ -29,9 +29,9 @@ def derender(request: Request) -> ServingDerender | None:
     "/v1/chat/completions/derender",
     dependencies=[Depends(validate_json_request)],
     responses={
-        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-        HTTPStatus.NOT_FOUND.value: {"model": ErrorResponse},
-        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
+        HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+        HTTPStatus.NOT_FOUND.value: {"model": ErrorBody},
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
     },
 )
 async def derender_chat_completion(
@@ -60,18 +60,11 @@ async def derender_chat_completion(
 
     if isinstance(request, DerenderChatStreamRequest):
         stream_result = await handler.derender_chat_stream_response(request)
-        if isinstance(stream_result, ErrorResponse):
-            return JSONResponse(
-                content=stream_result.model_dump(),
-                status_code=stream_result.error.code,
-            )
         chunk, stream_state = stream_result
         response = DerenderChatStreamResponse(chunk=chunk, stream_state=stream_state)
         return JSONResponse(content=response.model_dump())
 
     result = await handler.derender_chat_response(request)
-    if isinstance(result, ErrorResponse):
-        return JSONResponse(content=result.model_dump(), status_code=result.error.code)
     return JSONResponse(content=result.model_dump())
 
 
@@ -79,9 +72,9 @@ async def derender_chat_completion(
     "/v1/completions/derender",
     dependencies=[Depends(validate_json_request)],
     responses={
-        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-        HTTPStatus.NOT_FOUND.value: {"model": ErrorResponse},
-        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
+        HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+        HTTPStatus.NOT_FOUND.value: {"model": ErrorBody},
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
     },
 )
 async def derender_completion(
@@ -106,11 +99,6 @@ async def derender_completion(
 
     if isinstance(request, DerenderCompletionStreamRequest):
         stream_result = await handler.derender_completion_stream_response(request)
-        if isinstance(stream_result, ErrorResponse):
-            return JSONResponse(
-                content=stream_result.model_dump(),
-                status_code=stream_result.error.code,
-            )
         chunk, stream_state = stream_result
         response = DerenderCompletionStreamResponse(
             chunk=chunk, stream_state=stream_state
@@ -118,6 +106,4 @@ async def derender_completion(
         return JSONResponse(content=response.model_dump())
 
     result = await handler.derender_completion_response(request)
-    if isinstance(result, ErrorResponse):
-        return JSONResponse(content=result.model_dump(), status_code=result.error.code)
     return JSONResponse(content=result.model_dump())

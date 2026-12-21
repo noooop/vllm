@@ -27,7 +27,6 @@ import logging
 import time
 from collections.abc import AsyncGenerator
 from enum import StrEnum
-from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from cohere.types import (
@@ -86,7 +85,6 @@ from vllm.entrypoints.openai.chat_completion.protocol import (
 )
 from vllm.entrypoints.openai.chat_completion.serving import OpenAIServingChat
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
-from vllm.entrypoints.serve.engine.protocol import ErrorInfo, ErrorResponse
 from vllm.entrypoints.serve.exception_handling.utils import sanitize_message
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
 from vllm.parser.abstract_parser import Parser
@@ -299,7 +297,7 @@ class CohereServingChatV2(OpenAIServingChat):
         self,
         request: CohereChatV2Request,
         raw_request: Request | None = None,
-    ) -> AsyncGenerator[str, None] | CohereChatV2Response | ErrorResponse:
+    ) -> AsyncGenerator[str, None] | CohereChatV2Response:
         """Implements `POST /cohere/v2/chat`."""
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug(
@@ -310,8 +308,6 @@ class CohereServingChatV2(OpenAIServingChat):
         generator = await self.create_chat_completion(chat_req, raw_request)
 
         match generator:
-            case ErrorResponse():
-                return generator
             case ChatCompletionResponse():
                 return self._chat_completion_to_v2(generator, request)
             case _:
@@ -1434,7 +1430,7 @@ class CohereServingChatV2(OpenAIServingChat):
 
     async def _chat_completion_stream_to_v2(
         self,
-        generator: AsyncGenerator[ChatCompletionStreamResponse | ErrorResponse, None],
+        generator: AsyncGenerator[ChatCompletionStreamResponse, None],
     ) -> AsyncGenerator[str, None]:
         """Translate raw OpenAI chat completion chunks into Cohere's
         v2 stream-event format.
@@ -1451,8 +1447,6 @@ class CohereServingChatV2(OpenAIServingChat):
 
         try:
             async for chunk in generator:
-                if isinstance(chunk, ErrorResponse):
-                    raise RuntimeError(chunk.error.message)
                 state.last_chunk_id = chunk.id
 
                 if not state.started:
@@ -1763,32 +1757,6 @@ class CohereServingChatV2(OpenAIServingChat):
                     usage_block["cached_tokens"] = cached
             delta["usage"] = usage_block
         return _emit(MessageEndEvent(id=chunk_id, delta=delta))
-
-    # ==================================================================
-    # Helpers for the router
-    # ==================================================================
-
-    @staticmethod
-    def create_error_response(
-        message: str | Exception,
-        err_type: str = "bad_request",
-        status_code: HTTPStatus = HTTPStatus.BAD_REQUEST,
-        param: str | None = None,
-    ) -> ErrorResponse:
-        # Override of :meth:`BaseServing.create_error_response` that uses
-        # Cohere-flavored defaults (``type="bad_request"``, ``code=400``)
-        # so the router can translate the envelope uniformly. ``param``
-        # is accepted for signature parity with the base class but is
-        # not surfaced in the Cohere wire format.
-
-        del param  # unused; kept for signature compatibility
-        return ErrorResponse(
-            error=ErrorInfo(
-                message=str(message),
-                type=err_type,
-                code=int(status_code),
-            )
-        )
 
 
 # ---------------------------------------------------------------------------

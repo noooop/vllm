@@ -20,7 +20,7 @@ from vllm.entrypoints.openai.completion.serving import OpenAIServingCompletion
 from vllm.entrypoints.openai.models.protocol import BaseModelPath
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
 from vllm.entrypoints.scale_out.render.serving import ServingRender
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
 from vllm.exceptions import GenerationError, VLLMValidationError
 from vllm.inputs.engine import tokens_input
@@ -577,10 +577,11 @@ async def test_completion_suffix_rejects_renderer_without_fim_support(
         suffix="suffix",
     )
 
-    result = await online_renderer.render_completion(request)
+    with pytest.raises(VLLMValidationError) as exc:
+        await online_renderer.render_completion(request)
 
-    assert isinstance(result, ErrorResponse)
-    assert "FIM completion rendering" in result.error.message
+    result = error_info(exc.value)
+    assert "FIM completion rendering" in result.message
     preprocess_completion.assert_not_awaited()
 
 
@@ -602,10 +603,16 @@ async def test_completion_suffix_rejects_echo(monkeypatch: pytest.MonkeyPatch):
         echo=True,
     )
 
-    result = await online_renderer.render_completion(request)
+    with pytest.raises(VLLMValidationError) as exc:
+        await online_renderer.render_completion(request)
 
-    assert isinstance(result, ErrorResponse)
-    assert "Echo is unsupported with suffix" in result.error.message
+    result = error_info(exc.value)
+    assert result.model_dump() == {
+        "message": "Echo is unsupported with suffix.",
+        "type": "BadRequestError",
+        "param": "suffix",
+        "code": 400,
+    }
     preprocess_completion.assert_not_awaited()
 
 
@@ -629,10 +636,11 @@ async def test_completion_suffix_rejects_prompt_embeds(
         prompt_embeds=b"embeds",
     )
 
-    result = await online_renderer.render_completion(request)
+    with pytest.raises(VLLMValidationError) as exc:
+        await online_renderer.render_completion(request)
 
-    assert isinstance(result, ErrorResponse)
-    assert "suffix is not supported with prompt_embeds" in result.error.message
+    result = error_info(exc.value)
+    assert "suffix is not supported with prompt_embeds" in result.message
     preprocess_completion.assert_not_awaited()
 
 
@@ -656,10 +664,11 @@ async def test_completion_suffix_rejects_token_prompt(
         suffix="suffix",
     )
 
-    result = await online_renderer.render_completion(request)
+    with pytest.raises(VLLMValidationError) as exc:
+        await online_renderer.render_completion(request)
 
-    assert isinstance(result, ErrorResponse)
-    assert "requires text prompt input" in result.error.message
+    result = error_info(exc.value)
+    assert "requires text prompt input" in result.message
     preprocess_completion.assert_not_awaited()
 
 

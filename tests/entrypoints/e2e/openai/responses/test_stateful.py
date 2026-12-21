@@ -18,6 +18,11 @@ async def test_store(client: openai.AsyncOpenAI):
     response = await client.responses.retrieve(response.id)
     assert response.status == "completed"
 
+    # A non-streaming response has no event history to replay.
+    with pytest.raises(openai.BadRequestError) as no_stream:
+        await client.responses.retrieve(response.id, stream=True)
+    assert no_stream.value.response.json()["error"]["param"] == "response_id"
+
     # Test store=False.
     response = await client.responses.create(
         input="Hello!",
@@ -26,8 +31,16 @@ async def test_store(client: openai.AsyncOpenAI):
     assert response.status == "completed"
 
     # The response should not be found.
-    with pytest.raises(openai.NotFoundError, match="Response with id .* not found."):
+    with pytest.raises(openai.NotFoundError) as missing:
         await client.responses.retrieve(response.id)
+    assert missing.value.response.json() == {
+        "error": {
+            "message": f"Response with id '{response.id}' not found.",
+            "type": "NotFoundError",
+            "param": "response_id",
+            "code": 404,
+        }
+    }
 
 
 @pytest.mark.asyncio

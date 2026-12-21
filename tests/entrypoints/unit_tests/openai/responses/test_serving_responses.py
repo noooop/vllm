@@ -72,7 +72,8 @@ from vllm.entrypoints.openai.responses.serving import (
 from vllm.entrypoints.openai.responses.streaming_events import (
     StreamingState,
 )
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
+from vllm.exceptions import VLLMValidationError
 from vllm.inputs import tokens_input
 from vllm.logprobs import Logprob as SampleLogprob
 from vllm.outputs import CompletionOutput, RequestOutput
@@ -420,7 +421,7 @@ async def test_online_renderer_renders_non_harmony_responses_with_explicit_histo
         previous_response_outputs=previous_outputs,
     )
 
-    assert not isinstance(result, ErrorResponse)
+    assert result is not None
     assert result.messages == [
         {"role": "system", "content": "new instructions"},
         {"role": "user", "content": "first"},
@@ -515,7 +516,7 @@ async def test_online_renderer_tool_search_output_follows_template(
 
     result = await renderer.render_responses(request)
 
-    assert not isinstance(result, ErrorResponse)
+    assert result is not None
     content = result.messages[-1]["content"]
     if expected is None:
         assert json.loads(content)["name"] == "jira_search"
@@ -549,7 +550,7 @@ async def _render_responses_with_reuse(
         request, previous_messages=previous_messages
     )
 
-    assert not isinstance(result, ErrorResponse)
+    assert result is not None
     return render_chat, result.engine_input
 
 
@@ -649,11 +650,12 @@ async def test_online_renderer_rejects_untrusted_responses_chat_template(
         chat_template_kwargs={"chat_template": "{{ messages }}"},
     )
 
-    result = await renderer.render_responses(request)
+    with pytest.raises(VLLMValidationError) as exc:
+        await renderer.render_responses(request)
 
-    assert isinstance(result, ErrorResponse)
-    assert result.error.code == 400
-    assert "untrusted chat template" in result.error.message.lower()
+    result = error_info(exc.value)
+    assert result.code == 400
+    assert "untrusted chat template" in result.message.lower()
     preprocess_chat.assert_not_awaited()
 
 
@@ -663,15 +665,16 @@ async def test_online_renderer_rejects_harmony_history_for_non_harmony_model():
     renderer.use_harmony = False
     request = ResponsesRequest(input="next")
 
-    result = await renderer.render_responses(
-        request,
-        previous_messages=[
-            OpenAIHarmonyMessage.from_role_and_content(Role.USER, "first")
-        ],
-    )
+    with pytest.raises(VLLMValidationError) as exc:
+        await renderer.render_responses(
+            request,
+            previous_messages=[
+                OpenAIHarmonyMessage.from_role_and_content(Role.USER, "first")
+            ],
+        )
 
-    assert isinstance(result, ErrorResponse)
-    assert result.error.param == "previous_response_id"
+    result = error_info(exc.value)
+    assert result.param == "previous_response_id"
 
 
 @pytest.mark.asyncio
@@ -680,13 +683,14 @@ async def test_online_renderer_rejects_chat_history_for_harmony_model():
     renderer.use_harmony = True
     request = ResponsesRequest(input="next")
 
-    result = await renderer.render_responses(
-        request,
-        previous_messages=[{"role": "user", "content": "first"}],
-    )
+    with pytest.raises(VLLMValidationError) as exc:
+        await renderer.render_responses(
+            request,
+            previous_messages=[{"role": "user", "content": "first"}],
+        )
 
-    assert isinstance(result, ErrorResponse)
-    assert result.error.param == "previous_response_id"
+    result = error_info(exc.value)
+    assert result.param == "previous_response_id"
 
 
 @pytest.mark.asyncio
@@ -726,7 +730,7 @@ async def test_online_renderer_adjusts_harmony_tool_choice(
 
     result = await renderer.render_responses(request)
 
-    assert not isinstance(result, ErrorResponse)
+    assert result is not None
     assert result.engine_input["type"] == "token"
     assert result.engine_input["cache_salt"] == "adjusted"
 
@@ -751,7 +755,7 @@ async def test_online_renderer_applies_responses_token_budget_to_harmony_prompt(
 
     result = await renderer.render_responses(request)
 
-    assert not isinstance(result, ErrorResponse)
+    assert result is not None
     assert result.engine_input["type"] == "token"
     # `max_tokens` is an output upper bound rather than a reservation off the
     # context window, so the prompt budget is the full max_model_len minus the
@@ -809,7 +813,7 @@ async def test_online_renderer_renders_harmony_continuation_with_call_linkage(
         previous_response_outputs=previous_outputs,
     )
 
-    assert not isinstance(result, ErrorResponse)
+    assert result is not None
     assert result.messages[0] is previous_messages[0]
     tool_output = result.messages[-1]
     assert isinstance(tool_output, OpenAIHarmonyMessage)
@@ -827,7 +831,7 @@ async def test_online_renderer_renders_harmony_continuation_with_call_linkage(
 
 
 @pytest.mark.asyncio
-async def test_online_renderer_returns_typed_error_for_bad_harmony_call_reference():
+async def test_online_renderer_raises_for_bad_harmony_call_reference():
     renderer = _new_online_renderer()
     renderer.use_harmony = True
     request = ResponsesRequest(
@@ -841,12 +845,13 @@ async def test_online_renderer_returns_typed_error_for_bad_harmony_call_referenc
         tools=[],
     )
 
-    result = await renderer.render_responses(request)
+    with pytest.raises(VLLMValidationError) as exc:
+        await renderer.render_responses(request)
 
-    assert isinstance(result, ErrorResponse)
-    assert result.error.type == "invalid_request_error"
-    assert result.error.param == "input"
-    assert "No call message found for missing" in result.error.message
+    result = error_info(exc.value)
+    assert result.type == "BadRequestError"
+    assert result.param == "input"
+    assert result.message == "No call message found for missing"
 
 
 @pytest.mark.asyncio
@@ -868,7 +873,7 @@ async def test_online_renderer_preserves_missing_harmony_builtin_tool_behavior(
 
     result = await renderer.render_responses(request, tool_server=None)
 
-    assert not isinstance(result, ErrorResponse)
+    assert result is not None
 
 
 @pytest.mark.parametrize(
@@ -878,10 +883,11 @@ async def test_online_renderer_preserves_missing_harmony_builtin_tool_behavior(
 def test_responses_render_result_rejects_non_single_prompt(engine_inputs):
     renderer = _new_online_renderer()
 
-    result = renderer._responses_render_result([], engine_inputs)
+    with pytest.raises(VLLMValidationError) as exc:
+        renderer._responses_render_result([], engine_inputs)
 
-    assert isinstance(result, ErrorResponse)
-    assert f"got {len(engine_inputs)}" in result.error.message
+    result = error_info(exc.value)
+    assert f"got {len(engine_inputs)}" in result.message
 
 
 class TestInitializeToolSessions:
@@ -1339,9 +1345,9 @@ class TestInitializeToolSessions:
             ],
             previous_response_id="lol",
         )
-        error = serving_responses_instance._validate_create_responses_input(request)
-        assert error is not None
-        assert error.error.type == "invalid_request_error"
+        with pytest.raises(VLLMValidationError) as exc:
+            serving_responses_instance._validate_create_responses_input(request)
+        assert error_info(exc.value).type == "BadRequestError"
 
 
 class TestValidateGeneratorInput:
@@ -1390,12 +1396,8 @@ class TestValidateGeneratorInput:
         invalid_prompt_token_ids = list(range(200))  # 100 tokens >= 100 max_model_len
         engine_input = tokens_input(invalid_prompt_token_ids)
 
-        # Call the method
-        result = serving_responses_instance._validate_generator_input(engine_input)
-
-        # Should return an ErrorResponse
-        assert result is not None
-        assert isinstance(result, ErrorResponse)
+        with pytest.raises(VLLMValidationError, match="exceeds the max_model_len"):
+            serving_responses_instance._validate_generator_input(engine_input)
 
 
 class _Qwen3FakeTokenizer:
@@ -1916,10 +1918,12 @@ async def test_responses_streaming_metrics_only_on_completed_event():
     )
 
 
-async def _stream_truncated_by_length(serving: OpenAIServingResponses):
+async def _stream_with_finish_reason(
+    serving: OpenAIServingResponses, finish_reason: str
+):
     request = ResponsesRequest(input="hi", tools=[], stream=True, store=False)
     context = _make_simple_context_with_output(
-        "cut mid sen", [10, 20], finish_reason="length"
+        "cut mid sen", [10, 20], finish_reason=finish_reason
     )
 
     async def one_context():
@@ -1944,7 +1948,7 @@ async def test_responses_stream_truncated_by_length_reports_incomplete():
     """A max_output_tokens cut must end the stream with `response.incomplete`
     and mark the cut item `incomplete` in both `output_item.done` and the
     final response (#57998)."""
-    events = await _stream_truncated_by_length(_make_serving_instance())
+    events = await _stream_with_finish_reason(_make_serving_instance(), "length")
 
     item_done = [e for e in events if e.type == "response.output_item.done"]
     assert [e.item.status for e in item_done] == ["incomplete"]
@@ -1957,12 +1961,29 @@ async def test_responses_stream_truncated_by_length_reports_incomplete():
 
 
 @pytest.mark.asyncio
-async def test_background_stream_replay_stops_on_response_incomplete():
-    """Replaying a stored background stream must end at `response.incomplete`
-    as it does at `response.completed`, instead of waiting for more events."""
+async def test_responses_generation_error_ends_stream():
+    events = await _stream_with_finish_reason(_make_serving_instance(), "error")
+    assert events[-1].model_dump() == {
+        "type": "error",
+        "code": "InternalServerError",
+        "message": "Internal server error",
+        "param": None,
+        "sequence_number": len(events) - 1,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish_reason", ["length", "error", "cancelled"])
+async def test_background_stream_replay_stops_on_terminal_event(finish_reason):
     serving = _make_serving_instance()
-    events = await _stream_truncated_by_length(serving)
-    assert isinstance(events[-1], ResponseIncompleteEvent)
+    if finish_reason == "cancelled":
+        # Cancellation may leave only the initial events in the store.
+        events = (await _stream_with_finish_reason(serving, "length"))[:2]
+    else:
+        events = await _stream_with_finish_reason(serving, finish_reason)
+        assert events[-1].type == (
+            "error" if finish_reason == "error" else "response.incomplete"
+        )
     serving.event_store["resp_bg"] = (deque(events), asyncio.Event())
 
     async def replay(starting_after=None):
@@ -1975,6 +1996,9 @@ async def test_background_stream_replay_stops_on_response_incomplete():
 
     assert await asyncio.wait_for(replay(), timeout=5) == events
     assert await asyncio.wait_for(replay(starting_after=0), timeout=5) == events[1:]
+    assert (
+        await asyncio.wait_for(replay(starting_after=len(events) - 1), timeout=5) == []
+    )
 
 
 @pytest.mark.asyncio

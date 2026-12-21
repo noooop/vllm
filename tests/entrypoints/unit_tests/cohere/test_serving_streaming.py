@@ -38,7 +38,6 @@ from vllm.entrypoints.cohere.serving import (
 from vllm.entrypoints.openai.chat_completion.protocol import (
     ChatCompletionStreamResponse,
 )
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 
 # ----------------------------------------------------------------------
 # Helpers
@@ -120,15 +119,17 @@ def _make_chunk(
 
 
 async def _stream_from(
-    items: Sequence[ChatCompletionStreamResponse | ErrorResponse],
-) -> AsyncGenerator[ChatCompletionStreamResponse | ErrorResponse, None]:
+    items: Sequence[ChatCompletionStreamResponse | Exception],
+) -> AsyncGenerator[ChatCompletionStreamResponse, None]:
     for item in items:
+        if isinstance(item, Exception):
+            raise item
         yield item
 
 
 async def _drain(
     serving: CohereServingChatV2,
-    items: Sequence[ChatCompletionStreamResponse | ErrorResponse],
+    items: Sequence[ChatCompletionStreamResponse | Exception],
 ) -> list[str]:
     """Drive `_chat_completion_stream_to_v2` over `items` and collect
     the emitted SSE frames."""
@@ -810,7 +811,7 @@ class TestChatCompletionStreamToV2:
     @pytest.mark.parametrize("block_type", [None, "text", "thinking", "tool_call"])
     async def test_upstream_error_preserves_message(self, block_type):
         serving = _serving()
-        items: list[ChatCompletionStreamResponse | ErrorResponse] = []
+        items: list[ChatCompletionStreamResponse | Exception] = []
         if block_type is not None:
             items.append(_make_chunk(role="assistant"))
             if block_type == "text":
@@ -829,7 +830,7 @@ class TestChatCompletionStreamToV2:
                         ]
                     )
                 )
-        items.append(serving.create_error_response(ValueError("backend failed")))
+        items.append(ValueError("backend failed"))
 
         frames = await _drain(serving, items)
         assert frames[-1] == _DONE_FRAME
@@ -856,7 +857,7 @@ class TestChatCompletionStreamToV2:
         serving = _serving()
 
         async def _raises_mid_stream() -> AsyncGenerator[
-            ChatCompletionStreamResponse | ErrorResponse, None
+            ChatCompletionStreamResponse, None
         ]:
             if started:
                 yield _make_chunk(role="assistant")

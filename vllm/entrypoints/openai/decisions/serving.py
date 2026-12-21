@@ -6,9 +6,9 @@ from typing import Any
 from fastapi import Request
 
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 from vllm.entrypoints.serve.engine.serving import BaseServing
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
+from vllm.exceptions import VLLMValidationError
 
 from .adapters import input_text, make_answer, make_read_question
 from .protocol import (
@@ -64,9 +64,8 @@ class BaseServingDecisions(BaseServing):
 class OpenAIServingDecisions(BaseServingDecisions):
     async def create_decisions(
         self, request: DecisionRequest, raw_request: Request | None = None
-    ) -> DecisionResponse | ErrorResponse:
-        if (error := await self._check_model(request)) is not None:  # type: ignore[arg-type]
-            return error
+    ) -> DecisionResponse:
+        await self._check_model(request)  # type: ignore[arg-type]
         engine = self.strategy.context.engine_client
         if engine.errored:
             raise engine.dead_error
@@ -106,10 +105,8 @@ class OpenAIServingDecisions(BaseServingDecisions):
                 data_parallel_rank=self._get_data_parallel_rank(raw_request),
                 **read_kwargs,
             )
-        except StructuredDecisionError as exc:
-            return self.create_error_response(exc)
         except asyncio.CancelledError:
-            return self.create_error_response("Client disconnected")
+            raise VLLMValidationError("Client disconnected") from None
         input_tokens = sum(read.input_tokens for read in reads)
         output_tokens = sum(read.output_tokens for read in reads)
         return DecisionResponse(

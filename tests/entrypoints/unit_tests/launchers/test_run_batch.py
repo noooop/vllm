@@ -49,7 +49,8 @@ from vllm.entrypoints.pooling.embed.protocol import (
     EmbeddingResponseData,
 )
 from vllm.entrypoints.pooling.scoring.protocol import ScoreResponse, ScoreResponseData
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse, UsageInfo
+from vllm.entrypoints.serve.engine.protocol import UsageInfo
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
 from vllm.entrypoints.serve.utils.api_utils import create_json_response
 from vllm.exceptions import RetryableRequestError, VLLMValidationError
 from vllm.utils.argparse_utils import FlexibleArgumentParser
@@ -1237,8 +1238,8 @@ async def test_batch_audio_preserves_handler_error_status(
     assert output.response is not None
     assert output.response.status_code == status_code
     assert output.error is not None
-    assert output.error.error.code == status_code
-    assert output.error.error.type == error_type
+    assert output.error["error"]["code"] == status_code
+    assert output.error["error"]["type"] == error_type
     handler.assert_awaited_once()
 
 
@@ -1257,11 +1258,14 @@ async def test_transcription_wrapper_rejects_oversized_data_url_before_decode(
         }
     )
 
-    with patch("vllm.entrypoints.launchers.run_batch.base64.b64decode") as decode:
-        response = await wrapped_handler(request)
+    with (
+        patch("vllm.entrypoints.launchers.run_batch.base64.b64decode") as decode,
+        pytest.raises(VLLMValidationError) as exc,
+    ):
+        await wrapped_handler(request)
 
-    assert isinstance(response, ErrorResponse)
-    assert "Maximum file size exceeded" in response.error.message
+    response = error_info(exc.value)
+    assert "Maximum file size exceeded" in response.message
     decode.assert_not_called()
     handler.assert_not_awaited()
 
@@ -1309,12 +1313,13 @@ async def test_transcription_wrapper_rejects_oversized_http_before_handler(
     )
 
     try:
-        response = await wrapped_handler(request)
+        with pytest.raises(VLLMValidationError) as exc:
+            await wrapped_handler(request)
     finally:
         await _close_async_connection(connection)
 
-    assert isinstance(response, ErrorResponse)
-    assert "Maximum file size exceeded" in response.error.message
+    response = error_info(exc.value)
+    assert "Maximum file size exceeded" in response.message
     handler.assert_not_awaited()
 
 

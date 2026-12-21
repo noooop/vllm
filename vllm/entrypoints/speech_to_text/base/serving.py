@@ -22,8 +22,11 @@ from vllm.entrypoints.generate.base.protocol import (
 )
 from vllm.entrypoints.generate.base.serving import GenerateBaseServing
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse, UsageInfo
+from vllm.entrypoints.serve.engine.protocol import UsageInfo
 from vllm.entrypoints.serve.engine.types import SpeechToTextRequest
+from vllm.entrypoints.serve.exception_handling.error_response import (
+    streaming_error_json,
+)
 from vllm.entrypoints.serve.utils.api_utils import get_max_tokens
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
 from vllm.exceptions import VLLMValidationError
@@ -444,17 +447,15 @@ class SpeechToTextBaseServing(GenerateBaseServing):
         raw_request: Request,
         response_class: type[ResponseType],
         stream_generator_method: Callable[..., AsyncGenerator[str, None]],
-    ) -> T | V | AsyncGenerator[str, None] | ErrorResponse:
+    ) -> T | V | AsyncGenerator[str, None]:
         """Base method for speech-to-text operations like transcription and
         translation."""
         if request.stream and request.use_beam_search:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "Streaming is not currently supported with beam search"
             )
 
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            return error_check_ret
+        await self._check_model(request)
 
         if not request.model:
             request.model = self.models.model_name()
@@ -467,7 +468,7 @@ class SpeechToTextBaseServing(GenerateBaseServing):
             "verbose_json",
             "diarized_json",
         ]:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "Currently only support response_format: "
                 "`text`, `json`, `verbose_json` or `diarized_json`"
             )
@@ -476,7 +477,7 @@ class SpeechToTextBaseServing(GenerateBaseServing):
             request.response_format == "verbose_json"
             and not self.model_cls.supports_segment_timestamp
         ):
-            return self.create_error_response(
+            raise VLLMValidationError(
                 f"Currently do not support verbose_json for {request.model}"
             )
 
@@ -484,12 +485,12 @@ class SpeechToTextBaseServing(GenerateBaseServing):
             request.response_format == "diarized_json"
             and not self.model_cls.supports_diarized_transcription
         ):
-            return self.create_error_response(
+            raise VLLMValidationError(
                 f"Currently do not support diarized_json for {request.model}"
             )
 
         if request.response_format == "verbose_json" and request.stream:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "verbose_json format doesn't support streaming case"
             )
         request_id = f"{self.task_type}-{self._base_request_id(raw_request)}"
@@ -695,7 +696,7 @@ class SpeechToTextBaseServing(GenerateBaseServing):
                         text, self.model_config
                     )
                     if not diarized_segments:
-                        return self.create_error_response(
+                        raise VLLMValidationError(
                             "Model output did not contain a valid diarized transcript"
                         )
                     final_response = cast(
@@ -888,7 +889,6 @@ class SpeechToTextBaseServing(GenerateBaseServing):
 
         except Exception as e:
             logger.exception("Error in %s stream generator.", self.task_type)
-            data = self.create_streaming_error_response(e)
-            yield f"data: {data}\n\n"
+            yield f"data: {streaming_error_json(e)}\n\n"
         # Send the final done message after all response.n are finished
         yield "data: [DONE]\n\n"

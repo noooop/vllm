@@ -4,7 +4,7 @@ from http import HTTPStatus
 
 from fastapi import APIRouter, Depends, Request
 
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.engine.protocol import ErrorBody
 from vllm.entrypoints.serve.utils.api_utils import (
     load_aware_call,
     validate_json_request,
@@ -38,8 +38,8 @@ def rerank(request: Request) -> ServingScores:
     "/score",
     dependencies=[Depends(validate_json_request)],
     responses={
-        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
+        HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
     },
 )
 @with_cancellation
@@ -53,8 +53,8 @@ async def create_score(request: ScoreRequest, raw_request: Request):
     "/v1/score",
     dependencies=[Depends(validate_json_request)],
     responses={
-        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
+        HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
     },
 )
 async def create_score_v1(request: ScoreRequest, raw_request: Request):
@@ -70,8 +70,8 @@ async def create_score_v1(request: ScoreRequest, raw_request: Request):
     "/rerank",
     dependencies=[Depends(validate_json_request)],
     responses={
-        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
+        HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
     },
 )
 @with_cancellation
@@ -85,8 +85,8 @@ async def do_rerank(request: RerankRequest, raw_request: Request):
     "/v1/rerank",
     dependencies=[Depends(validate_json_request)],
     responses={
-        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
+        HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
     },
 )
 async def do_rerank_v1(request: RerankRequest, raw_request: Request):
@@ -103,8 +103,8 @@ async def do_rerank_v1(request: RerankRequest, raw_request: Request):
     "/v2/rerank",
     dependencies=[Depends(validate_json_request)],
     responses={
-        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
+        HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
     },
 )
 async def do_rerank_v2(request: RerankRequest, raw_request: Request):

@@ -1,105 +1,92 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+import json
 from http import HTTPStatus
 
-from vllm.exceptions import GenerationError, RetryableRequestError
-from vllm.logger import init_logger
+from fastapi import HTTPException
+from jinja2 import TemplateError
 
-from ..engine.protocol import ErrorInfo, ErrorResponse
+from vllm.exceptions import (
+    DisabledEndpointError,
+    GenerationError,
+    GracefulHTTPError,
+    RetryableRequestError,
+    UnsupportedMediaFragmentError,
+    VLLMClientError,
+    VLLMNotFoundError,
+    VLLMUnprocessableEntityError,
+    VLLMValidationError,
+)
+
+from ..engine.protocol import ErrorInfo
 from .utils import sanitize_message
 
-logger = init_logger(__name__)
+
+def streaming_error_json(exc: Exception, *, chat: bool = False) -> str:
+    info = error_info(exc)
+    if chat and isinstance(exc, GenerationError):
+        info.type = "InternalServerError"
+    return json.dumps({"error": info.model_dump()})
 
 
-def create_error_response(
-    message: str | Exception,
-    err_type: str = "BadRequestError",
-    status_code: HTTPStatus = HTTPStatus.BAD_REQUEST,
-    param: str | None = None,
-) -> ErrorResponse:
-    exc: Exception | None = None
+def error_info(exc: Exception) -> ErrorInfo:
+    from vllm.v1.engine.exceptions import EngineDeadError
 
-    if isinstance(message, Exception):
-        exc = message
-        message = str(exc)
-        logger.debug(
-            "create_error_response called with %s: %s", type(exc).__name__, exc
-        )
-
-        from vllm.exceptions import (
-            GracefulHTTPError,
-            VLLMClientError,
-            VLLMNotFoundError,
-            VLLMServerError,
-            VLLMUnprocessableEntityError,
-            VLLMValidationError,
-        )
-        from vllm.v1.engine.exceptions import EngineDeadError
-
-        if isinstance(exc, GracefulHTTPError):
-            err_type = HTTPStatus(exc.http_status).phrase
-            status_code = exc.http_status
-            param = None
-        elif isinstance(exc, VLLMValidationError):
-            err_type = "BadRequestError"
-            status_code = HTTPStatus.BAD_REQUEST
-            param = exc.parameter
-        elif isinstance(exc, VLLMUnprocessableEntityError):
-            err_type = "UnprocessableEntityError"
-            status_code = HTTPStatus.UNPROCESSABLE_ENTITY
-            param = exc.parameter
-        elif isinstance(exc, VLLMNotFoundError):
-            err_type = "NotFoundError"
-            status_code = HTTPStatus.NOT_FOUND
-            param = None
-        elif isinstance(exc, VLLMClientError):
-            # Any other client-caused error defaults to 400.
-            err_type = "BadRequestError"
-            status_code = HTTPStatus.BAD_REQUEST
-            param = None
-        elif isinstance(exc, GenerationError):
+    message = None
+    param = None
+    match exc:
+        case (
+            HTTPException(status_code=status_code)
+            | GracefulHTTPError(http_status=status_code)
+        ):
+            if isinstance(exc, HTTPException):
+                message = str(exc.detail)
             err_type = (
-                "ServiceUnavailableError"
-                if isinstance(exc, RetryableRequestError)
-                else "InternalServerError"
+                "BadRequestError"
+                if status_code == HTTPStatus.BAD_REQUEST
+                else HTTPStatus(status_code).phrase
             )
-            status_code = exc.status_code
-            param = None
-        elif isinstance(exc, EngineDeadError):
+        case DisabledEndpointError():
+            err_type, status_code = "PermissionDeniedError", HTTPStatus.FORBIDDEN
+        case UnsupportedMediaFragmentError():
+            err_type, status_code = (
+                "MediaFragmentUnsupported",
+                HTTPStatus.NOT_IMPLEMENTED,
+            )
+        case VLLMValidationError(message=message, parameter=param):
+            err_type, status_code = "BadRequestError", HTTPStatus.BAD_REQUEST
+        case VLLMUnprocessableEntityError(parameter=param):
+            err_type, status_code = (
+                "UnprocessableEntityError",
+                HTTPStatus.UNPROCESSABLE_ENTITY,
+            )
+        case VLLMNotFoundError(parameter=param):
+            err_type, status_code = "NotFoundError", HTTPStatus.NOT_FOUND
+        case RetryableRequestError(status_code=status_code):
+            err_type = "ServiceUnavailableError"
+        case GenerationError(status_code=status_code):
             err_type = "InternalServerError"
-            status_code = HTTPStatus.INTERNAL_SERVER_ERROR
-            param = None
-            message = exc.CLIENT_MESSAGE
-        elif isinstance(exc, VLLMServerError):
-            # Any other server-caused error defaults to 500.
-            err_type = "InternalServerError"
-            status_code = HTTPStatus.INTERNAL_SERVER_ERROR
-            param = None
         # Fallback for raw exceptions not yet migrated to VLLMError.
-        # TODO(zqzten): remove these fallback handlers after migration to VLLMError
-        elif isinstance(exc, (ValueError, TypeError, OverflowError)):
-            err_type = "BadRequestError"
-            status_code = HTTPStatus.BAD_REQUEST
-            param = None
-        elif isinstance(exc, NotImplementedError):
-            err_type = "NotImplementedError"
-            status_code = HTTPStatus.NOT_IMPLEMENTED
-            param = None
-        elif any(cls.__name__ == "TemplateError" for cls in type(exc).__mro__):
-            # jinja2.TemplateError and its subclasses (avoid importing jinja2)
-            err_type = "BadRequestError"
-            status_code = HTTPStatus.BAD_REQUEST
-            param = None
-        else:
-            err_type = "InternalServerError"
-            status_code = HTTPStatus.INTERNAL_SERVER_ERROR
-            param = None
+        case (
+            VLLMClientError()
+            | ValueError()
+            | TypeError()
+            | OverflowError()
+            | TemplateError()
+        ):
+            err_type, status_code = "BadRequestError", HTTPStatus.BAD_REQUEST
+        case NotImplementedError():
+            err_type, status_code = "NotImplementedError", HTTPStatus.NOT_IMPLEMENTED
+        case _:
+            if isinstance(exc, EngineDeadError):
+                message = exc.CLIENT_MESSAGE
+            err_type, status_code = (
+                "InternalServerError",
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
 
-    return ErrorResponse(
-        error=ErrorInfo(
-            message=sanitize_message(message),
-            type=err_type,
-            code=status_code.value,
-            param=param,
-        )
+    if message is None:
+        message = str(exc)
+    return ErrorInfo(
+        message=sanitize_message(message), type=err_type, code=status_code, param=param
     )

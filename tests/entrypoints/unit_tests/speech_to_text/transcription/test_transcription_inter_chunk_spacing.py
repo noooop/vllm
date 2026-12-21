@@ -21,7 +21,6 @@ from vllm.config import ModelConfig
 from vllm.config.speech_to_text import SpeechToTextConfig
 from vllm.entrypoints.generate.base.protocol import RequestResponseMetadata
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 from vllm.entrypoints.speech_to_text.base.serving import (
     SpeechToTextBaseServing,
     asr_inter_chunk_separator,
@@ -372,7 +371,7 @@ async def test_create_transcription_non_streaming_joins_chunks_by_language():
         out_en = await serving.create_transcription(
             b"\x00\x00", req_en, raw_request=None
         )
-        assert not isinstance(out_en, ErrorResponse)
+        assert out_en is not None
         assert isinstance(out_en, TranscriptionResponse)
         assert out_en.text == "hello world"
 
@@ -394,6 +393,6 @@ async def test_create_transcription_non_streaming_joins_chunks_by_language():
         out_zh = await serving.create_transcription(
             b"\x00\x00", req_zh, raw_request=None
         )
-        assert not isinstance(out_zh, ErrorResponse)
+        assert out_zh is not None
         assert isinstance(out_zh, TranscriptionResponse)
         assert out_zh.text == "你好世界"

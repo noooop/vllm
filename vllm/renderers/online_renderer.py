@@ -3,7 +3,6 @@
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from openai.types.responses import ResponseFunctionToolCall, ResponseOutputItem
@@ -39,8 +38,6 @@ from vllm.entrypoints.openai.responses.utils import (
     extract_tool_types,
     has_tool_search_output,
 )
-from vllm.entrypoints.serve import create_error_response
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
 from vllm.exceptions import VLLMValidationError
 from vllm.inputs import (
@@ -268,7 +265,7 @@ class OnlineRenderer:
         *,
         skip_mm_cache: bool = False,
         tok_params: TokenizeParams | None = None,
-    ) -> tuple[list[ConversationMessage], list[EngineInput]] | ErrorResponse:
+    ) -> tuple[list[ConversationMessage], list[EngineInput]]:
         """Core preprocessing logic for chat requests (no model/engine check).
 
         Called directly by render_chat_request and delegated to by
@@ -305,7 +302,7 @@ class OnlineRenderer:
             if request.tool_choice == "auto" and not self.enable_auto_tools:
                 # for hf tokenizers, "auto" tools requires
                 # --enable-auto-tool-choice and --tool-call-parser
-                return self.create_error_response(
+                raise VLLMValidationError(
                     '"auto" tool choice requires '
                     "--enable-auto-tool-choice and --tool-call-parser to be set"
                 )
@@ -315,7 +312,7 @@ class OnlineRenderer:
                     tool_choice_desc = f'function "{request.tool_choice.function.name}"'
                 else:
                     tool_choice_desc = f'"{request.tool_choice}"'
-                return self.create_error_response(
+                raise VLLMValidationError(
                     f"tool_choice={tool_choice_desc} requires "
                     "--tool-call-parser to be set"
                 )
@@ -329,12 +326,10 @@ class OnlineRenderer:
 
         if not self.use_harmony:
             # Common case.
-            error_check_ret = self.validate_chat_template(
+            self.validate_chat_template(
                 request_chat_template=request.chat_template,
                 chat_template_kwargs=request.chat_template_kwargs,
             )
-            if error_check_ret is not None:
-                return error_check_ret
 
             conversation, engine_inputs = await self.preprocess_chat(
                 request,
@@ -369,14 +364,12 @@ class OnlineRenderer:
         previous_response_outputs: list[ResponseOutputItem] | None = None,
         tool_server: "ToolServer | None" = None,
         skip_mm_cache: bool = False,
-    ) -> ResponsesRenderResult | ErrorResponse:
+    ) -> ResponsesRenderResult:
         """Render a Responses request using only explicitly supplied history."""
-        template_error = self.validate_chat_template(
+        self.validate_chat_template(
             request_chat_template=None,
             chat_template_kwargs=request.chat_template_kwargs,
         )
-        if template_error is not None:
-            return template_error
 
         if self.use_harmony:
             return self._render_responses_with_harmony(
@@ -389,10 +382,9 @@ class OnlineRenderer:
         if previous_messages is not None and any(
             isinstance(message, OpenAIMessage) for message in previous_messages
         ):
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "Non-Harmony Responses history must use chat messages.",
-                err_type="invalid_request_error",
-                param="previous_response_id",
+                parameter="previous_response_id",
             )
 
         tool_dicts = construct_tool_dicts(
@@ -463,16 +455,15 @@ class OnlineRenderer:
         previous_messages: ResponsesPreviousMessages | None,
         previous_response_outputs: list[ResponseOutputItem] | None,
         tool_server: "ToolServer | None",
-    ) -> ResponsesRenderResult | ErrorResponse:
+    ) -> ResponsesRenderResult:
         self.adjust_harmony_request(request)
 
         if previous_messages is not None and any(
             not isinstance(message, OpenAIMessage) for message in previous_messages
         ):
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "Harmony Responses history must use Harmony messages.",
-                err_type="invalid_request_error",
-                param="previous_response_id",
+                parameter="previous_response_id",
             )
 
         messages: list[OpenAIMessage] = []
@@ -521,12 +512,8 @@ class OnlineRenderer:
                         messages.append(new_message)
                     if isinstance(response_message, ResponseFunctionToolCall):
                         previous_outputs.append(response_message)
-        except (ValueError, VLLMValidationError) as exc:
-            return self.create_error_response(
-                str(exc),
-                err_type="invalid_request_error",
-                param="input",
-            )
+        except ValueError as exc:
+            raise VLLMValidationError(str(exc), parameter="input") from exc
 
         return ResponsesRenderResult(
             messages=messages,
@@ -581,9 +568,9 @@ class OnlineRenderer:
         self,
         messages: list[ChatCompletionMessageParam],
         engine_inputs: list[EngineInput],
-    ) -> ResponsesRenderResult | ErrorResponse:
+    ) -> ResponsesRenderResult:
         if len(engine_inputs) != 1:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 f"Expected exactly 1 engine prompt, got {len(engine_inputs)}"
             )
         return ResponsesRenderResult(
@@ -682,7 +669,7 @@ class OnlineRenderer:
         request: CompletionRequest,
         *,
         skip_mm_cache: bool = False,
-    ) -> list[EngineInput] | ErrorResponse:
+    ) -> list[EngineInput]:
         """Core preprocessing logic for completion requests (no model/engine check).
 
         Called directly by render_completion_request and delegated to by
@@ -692,21 +679,21 @@ class OnlineRenderer:
         prompt_input = request.prompt
         if request.suffix is not None:
             if request.echo:
-                return self.create_error_response(
+                raise VLLMValidationError(
                     "Echo is unsupported with suffix.",
-                    param="suffix",
+                    parameter="suffix",
                 )
 
             if request.prompt_embeds is not None:
-                return self.create_error_response(
+                raise VLLMValidationError(
                     "suffix is not supported with prompt_embeds",
-                    param="suffix",
+                    parameter="suffix",
                 )
 
             if request.truncate_prompt_tokens is not None:
-                return self.create_error_response(
+                raise VLLMValidationError(
                     "suffix is not supported with truncate_prompt_tokens",
-                    param="suffix",
+                    parameter="suffix",
                 )
 
             if isinstance(request.prompt, str):
@@ -714,10 +701,10 @@ class OnlineRenderer:
                     request.prompt, request.suffix
                 )
                 if rendered_prompt is None:
-                    return self.create_error_response(
+                    raise VLLMValidationError(
                         "suffix is only supported for models with FIM completion "
                         "rendering",
-                        param="suffix",
+                        parameter="suffix",
                     )
                 prompt_input = rendered_prompt
             elif isinstance(request.prompt, list) and all(
@@ -729,24 +716,24 @@ class OnlineRenderer:
                         prompt, request.suffix
                     )
                     if rendered_prompt is None:
-                        return self.create_error_response(
+                        raise VLLMValidationError(
                             "suffix is only supported for models with FIM completion "
                             "rendering",
-                            param="suffix",
+                            parameter="suffix",
                         )
                     rendered_prompts.append(rendered_prompt)
                 prompt_input = rendered_prompts
             else:
-                return self.create_error_response(
+                raise VLLMValidationError(
                     "suffix requires text prompt input for FIM completion rendering",
-                    param="suffix",
+                    parameter="suffix",
                 )
 
         if request.echo and request.prompt_embeds is not None:
-            return self.create_error_response("Echo is unsupported with prompt embeds.")
+            raise VLLMValidationError("Echo is unsupported with prompt embeds.")
 
         if request.prompt_logprobs is not None and request.prompt_embeds is not None:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "prompt_logprobs is not compatible with prompt embeds."
             )
 
@@ -764,27 +751,14 @@ class OnlineRenderer:
         )
         return engine_inputs
 
-    def create_error_response(
-        self,
-        message: str | Exception,
-        err_type: str = "BadRequestError",
-        status_code: HTTPStatus = HTTPStatus.BAD_REQUEST,
-        param: str | None = None,
-    ) -> ErrorResponse:
-        return create_error_response(message, err_type, status_code, param)
-
     def validate_chat_template(
         self,
         request_chat_template: str | None,
         chat_template_kwargs: dict[str, Any] | None,
-    ) -> ErrorResponse | None:
-        try:
-            self.renderer.validate_chat_template(
-                request_chat_template, chat_template_kwargs
-            )
-        except VLLMValidationError as error:
-            return self.create_error_response(error)
-        return None
+    ) -> None:
+        self.renderer.validate_chat_template(
+            request_chat_template, chat_template_kwargs
+        )
 
     async def preprocess_completion(
         self,

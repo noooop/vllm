@@ -8,7 +8,7 @@ These tests cover:
 - AsyncLLM.check_admission() admission control logic
 - Admission rejection Prometheus samples
 - Exception classes (GracefulHTTPError, QueueOverflowError, MaxQueuedTokensError)
-- create_error_response() mapping GracefulHTTPError to HTTP 503
+- error_info() mapping GracefulHTTPError to HTTP 503
 - SchedulerConfig field defaults and validation
 - human_readable_int CLI notation for max_num_queued_tokens
 """
@@ -29,7 +29,7 @@ from pydantic import ValidationError
 from vllm.config import VllmConfig
 from vllm.config.scheduler import SchedulerConfig
 from vllm.entrypoints.serve.exception_handling.error_response import (
-    create_error_response,
+    error_info,
 )
 from vllm.exceptions import (
     GracefulHTTPError,
@@ -509,32 +509,32 @@ async def test_parallel_admission_cancellation_cleans_up_all_children():
 
 
 # ---------------------------------------------------------------------------
-# create_error_response integration
+# error_info integration
 # ---------------------------------------------------------------------------
 
 
 def test_queue_overflow_maps_to_503():
-    resp = create_error_response(QueueOverflowError())
-    assert resp.error.code == HTTPStatus.SERVICE_UNAVAILABLE.value
-    assert resp.error.type == HTTPStatus.SERVICE_UNAVAILABLE.phrase
-    assert resp.error.param is None
-    msg = resp.error.message.lower()
+    resp = error_info(QueueOverflowError())
+    assert resp.code == HTTPStatus.SERVICE_UNAVAILABLE.value
+    assert resp.type == HTTPStatus.SERVICE_UNAVAILABLE.phrase
+    assert resp.param is None
+    msg = resp.message.lower()
     assert "busy" in msg or "try again" in msg
 
 
 def test_max_queued_tokens_maps_to_503():
-    resp = create_error_response(MaxQueuedTokensError())
-    assert resp.error.code == HTTPStatus.SERVICE_UNAVAILABLE.value
-    assert resp.error.type == HTTPStatus.SERVICE_UNAVAILABLE.phrase
-    msg = resp.error.message.lower()
+    resp = error_info(MaxQueuedTokensError())
+    assert resp.code == HTTPStatus.SERVICE_UNAVAILABLE.value
+    assert resp.type == HTTPStatus.SERVICE_UNAVAILABLE.phrase
+    msg = resp.message.lower()
     assert "backlog" in msg or "try again" in msg
 
 
 def test_custom_graceful_error_maps_to_its_status():
     err = GracefulHTTPError("custom", HTTPStatus.SERVICE_UNAVAILABLE)
-    resp = create_error_response(err)
-    assert resp.error.code == HTTPStatus.SERVICE_UNAVAILABLE.value
-    assert resp.error.type == HTTPStatus.SERVICE_UNAVAILABLE.phrase
+    resp = error_info(err)
+    assert resp.code == HTTPStatus.SERVICE_UNAVAILABLE.value
+    assert resp.type == HTTPStatus.SERVICE_UNAVAILABLE.phrase
 
 
 # ---------------------------------------------------------------------------

@@ -40,9 +40,14 @@ from vllm.entrypoints.openai.models.serving import (
     OpenAIServingModels,
 )
 from vllm.entrypoints.openai.parser.harmony_utils import get_encoding
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
 from vllm.entrypoints.serve.utils.tool_calls_utils import resolve_finish_reason
-from vllm.exceptions import GenerationError, QueueOverflowError, VLLMValidationError
+from vllm.exceptions import (
+    GenerationError,
+    QueueOverflowError,
+    RetryableRequestError,
+    VLLMValidationError,
+)
 from vllm.inputs import TokensPrompt
 from vllm.logprobs import Logprob
 from vllm.multimodal.inputs import PlaceholderRange
@@ -363,24 +368,23 @@ async def test_streaming_serialization_failure_emits_error_and_done(
         )
     ]
     assert frames[-1] == "data: [DONE]\n\n"
-    error = ErrorResponse.model_validate_json(frames[-2].removeprefix("data: "))
-    assert "serialize" in error.error.message
+    error = json.loads(frames[-2].removeprefix("data: "))["error"]
+    assert "serialize" in error["message"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("raw", [False, True])
 @pytest.mark.parametrize(
-    "failure", ["parser", "before_first", "after_content", "generation"]
+    "failure", ["parser", "before_first", "after_content", "generation", "retryable"]
 )
 async def test_streaming_errors_preserve_envelope(
     raw, failure, monkeypatch: pytest.MonkeyPatch
 ):
     serving = _build_minimal_metrics_serving_chat(False)
-    error = (
-        GenerationError("backend failed")
-        if failure == "generation"
-        else ValueError("backend failed")
+    error_cls = {"generation": GenerationError, "retryable": RetryableRequestError}.get(
+        failure, ValueError
     )
+    error = error_cls("backend failed")
     if failure == "parser":
         serving.parser_cls = HarmonyParser
         monkeypatch.setattr(serving, "_make_parser", MagicMock(side_effect=error))
@@ -401,35 +405,32 @@ async def test_streaming_errors_preserve_envelope(
         if raw
         else serving.chat_completion_stream_generator
     )
-    chunks = [
-        chunk
-        async for chunk in method(
-            request,
-            results(),
-            "chatcmpl-test",
-            "test-model",
-            conversation=[],
-            tokenizer=MagicMock(),
-            request_metadata=RequestResponseMetadata(request_id="chatcmpl-test"),
-        )
-    ]
+    stream = method(
+        request,
+        results(),
+        "chatcmpl-test",
+        "test-model",
+        conversation=[],
+        tokenizer=MagicMock(),
+        request_metadata=RequestResponseMetadata(request_id="chatcmpl-test"),
+    )
     if raw:
-        assert all(
-            isinstance(chunk, (ChatCompletionStreamResponse, ErrorResponse))
-            for chunk in chunks
-        )
-        assert isinstance(chunks[-1], ErrorResponse)
-        error_response = chunks[-1]
-    else:
-        assert chunks[-1] == "data: [DONE]\n\n"
-        assert chunks.count("data: [DONE]\n\n") == 1
-        error_frame = chunks[-2]
-        assert isinstance(error_frame, str)
-        error_response = ErrorResponse.model_validate_json(
-            error_frame.removeprefix("data: ")
-        )
-    assert error_response.error.message == "backend failed"
-    assert error_response.error.code == (500 if failure == "generation" else 400)
+        with pytest.raises(type(error), match="backend failed"):
+            async for chunk in stream:
+                assert isinstance(chunk, ChatCompletionStreamResponse)
+        return
+    chunks = [chunk async for chunk in stream]
+    assert chunks[-1] == "data: [DONE]\n\n"
+    assert chunks.count("data: [DONE]\n\n") == 1
+    info = json.loads(chunks[-2].removeprefix("data: "))["error"]
+    assert info["message"] == "backend failed"
+    assert info["code"] == {"generation": 500, "retryable": 503}.get(failure, 400)
+    assert info["type"] == (
+        "InternalServerError"
+        if isinstance(error, GenerationError)
+        else "BadRequestError"
+    )
+    assert info["param"] is None
 
 
 def test_build_per_request_timing_metrics_valid_timestamps():
@@ -469,7 +470,7 @@ async def test_chat_per_request_metrics_follow_server_flag():
         tokenizer=MagicMock(),
         request_metadata=RequestResponseMetadata(request_id="chatcmpl-test-id"),
     )
-    assert not isinstance(disabled_response, ErrorResponse)
+    assert disabled_response is not None
     assert disabled_response.metrics is None
     details = disabled_response.usage.completion_tokens_details
     assert details is None or details.reasoning_tokens == 0
@@ -486,7 +487,7 @@ async def test_chat_per_request_metrics_follow_server_flag():
         tokenizer=MagicMock(),
         request_metadata=RequestResponseMetadata(request_id="chatcmpl-test-id"),
     )
-    assert not isinstance(enabled_response, ErrorResponse)
+    assert enabled_response is not None
     assert enabled_response.metrics is not None
     assert enabled_response.metrics.time_to_first_token_ms == pytest.approx(500.0)
     assert enabled_response.metrics.time_to_first_content_token_ms is None
@@ -510,7 +511,7 @@ async def test_chat_per_request_metrics_suppressed_for_n_greater_than_one():
         tokenizer=MagicMock(),
         request_metadata=RequestResponseMetadata(request_id="chatcmpl-test-id"),
     )
-    assert not isinstance(response, ErrorResponse)
+    assert response is not None
     assert response.metrics is None
 
 
@@ -1836,7 +1837,7 @@ async def _render_chat_prompt_token_ids(
     )
 
     result = await serving_chat.render_chat_request(request)
-    assert not isinstance(result, ErrorResponse)
+    assert result is not None
 
     _, engine_inputs = result
     assert len(engine_inputs) == 1
@@ -1998,7 +1999,7 @@ class TestServingChatWithHarmony:
             return await accumulate_streaming_response(result)
         assert isinstance(result, Coroutine)
         response = await result
-        assert not isinstance(response, ErrorResponse)
+        assert response is not None
         return response
 
     @pytest.mark.asyncio
@@ -2552,10 +2553,11 @@ async def test_tool_choice_validation_without_parser():
         tools=tools,
         tool_choice="required",
     )
-    response_required = await serving_chat.create_chat_completion(req_required)
-    assert isinstance(response_required, ErrorResponse)
-    assert "tool_choice" in response_required.error.message
-    assert "--tool-call-parser" in response_required.error.message
+    with pytest.raises(VLLMValidationError) as exc:
+        await serving_chat.create_chat_completion(req_required)
+    response_required = error_info(exc.value)
+    assert "tool_choice" in response_required.message
+    assert "--tool-call-parser" in response_required.message
 
     # Test named tool_choice without tool_parser
     req_named = ChatCompletionRequest(
@@ -2564,17 +2566,18 @@ async def test_tool_choice_validation_without_parser():
         tools=tools,
         tool_choice={"type": "function", "function": {"name": "get_weather"}},
     )
-    response_named = await serving_chat.create_chat_completion(req_named)
-    assert isinstance(response_named, ErrorResponse)
-    assert "tool_choice" in response_named.error.message
-    assert "--tool-call-parser" in response_named.error.message
+    with pytest.raises(VLLMValidationError) as exc:
+        await serving_chat.create_chat_completion(req_named)
+    response_named = error_info(exc.value)
+    assert "tool_choice" in response_named.message
+    assert "--tool-call-parser" in response_named.message
     # The function name should appear in a clean, readable form -
     # guards against leaking Pydantic's internal repr of the
     # ChatCompletionNamedToolChoiceParam/ChatCompletionNamedFunction
     # objects directly into the client-facing error message.
-    assert "get_weather" in response_named.error.message
-    assert "ChatCompletionNamedFunction" not in response_named.error.message
-    assert "ChatCompletionNamedToolChoiceParam" not in response_named.error.message
+    assert "get_weather" in response_named.message
+    assert "ChatCompletionNamedFunction" not in response_named.message
+    assert "ChatCompletionNamedToolChoiceParam" not in response_named.message
 
 
 @pytest.mark.asyncio
@@ -2955,7 +2958,7 @@ async def test_chat_kv_transfer_prompt_token_ids_opt_in_without_kv_connector():
         },
     )
     result = await serving_chat.render_chat_request(request)
-    assert not isinstance(result, ErrorResponse)
+    assert result is not None
 
     conversation, engine_inputs = result
     assert conversation == []
@@ -3056,7 +3059,7 @@ async def test_chat_mixed_multi_connector_keeps_prompt_id_reuse():
         kv_transfer_params={"prompt_token_ids": [10, 20, 30]},
     )
     result = await serving_chat.render_chat_request(request)
-    assert not isinstance(result, ErrorResponse)
+    assert result is not None
 
     conversation, engine_inputs = result
     assert conversation == []
@@ -3082,7 +3085,7 @@ async def test_chat_kv_transfer_prompt_token_ids_reused_with_kv_connector():
         },
     )
     result = await serving_chat.render_chat_request(request)
-    assert not isinstance(result, ErrorResponse)
+    assert result is not None
 
     conversation, engine_inputs = result
     assert conversation == []
@@ -3138,7 +3141,7 @@ async def test_chat_kv_transfer_prompt_token_ids_ignored_with_echo(ids):
         echo=True,
     )
     result = await serving_chat.render_chat_request(request)
-    assert not isinstance(result, ErrorResponse)
+    assert result is not None
 
     conversation, engine_inputs = result
     assert [msg["role"] for msg in conversation] == ["user"]
@@ -3161,7 +3164,7 @@ async def test_chat_kv_transfer_prompt_token_ids_ignored_with_return_prompt_text
         return_prompt_text=True,
     )
     result = await serving_chat.render_chat_request(request)
-    assert not isinstance(result, ErrorResponse)
+    assert result is not None
 
     conversation, engine_inputs = result
     assert [msg["role"] for msg in conversation] == ["user"]

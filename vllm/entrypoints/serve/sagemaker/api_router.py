@@ -11,7 +11,7 @@ from typing import Any
 import pydantic
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 
 from vllm.config import ModelConfig
 from vllm.entrypoints.generate.factories import get_generate_invocation_types
@@ -19,9 +19,8 @@ from vllm.entrypoints.generate.structured_decisions.factories import (
     get_structured_decisions_invocation_types,
 )
 from vllm.entrypoints.pooling.factories import get_pooling_invocation_types
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.engine.protocol import ErrorBody
 from vllm.entrypoints.serve.engine.serving import BaseServing
-from vllm.entrypoints.serve.instrumentator.basic import base
 from vllm.entrypoints.serve.instrumentator.health import health
 from vllm.entrypoints.serve.utils.api_utils import validate_json_request
 from vllm.exceptions import VLLMValidationError
@@ -133,9 +132,9 @@ def _attach_router(
         "/invocations",
         dependencies=[Depends(validate_json_request)],
         responses={
-            HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-            HTTPStatus.UNSUPPORTED_MEDIA_TYPE.value: {"model": ErrorResponse},
-            HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
+            HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+            HTTPStatus.UNSUPPORTED_MEDIA_TYPE.value: {"model": ErrorBody},
+            HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
         },
     )
     @sagemaker_standards.register_invocation_handler
@@ -194,8 +193,7 @@ def _attach_router(
             for validator, _, _ in valid_endpoints
         ]
         msg = f"Cannot find suitable handler for request. Expected one of: {type_names}"
-        res = base(raw_request).create_error_response(message=msg)
-        return JSONResponse(content=res.model_dump(), status_code=res.error.code)
+        raise VLLMValidationError(msg)
 
     app.include_router(router)
 

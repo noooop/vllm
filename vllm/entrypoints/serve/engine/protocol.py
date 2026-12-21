@@ -12,6 +12,7 @@ from pydantic import (
     Field,
     model_validator,
 )
+from typing_extensions import TypedDict
 
 from vllm.logger import init_logger
 from vllm.utils import random_uuid
@@ -83,7 +84,7 @@ class ErrorInfo(OpenAIBaseModel):
     code: int
 
 
-class ErrorResponse(OpenAIBaseModel):
+class ErrorBody(TypedDict):
     error: ErrorInfo
 
 

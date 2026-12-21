@@ -14,7 +14,7 @@ from vllm.entrypoints.openai.decisions.question_types import (
 )
 from vllm.entrypoints.openai.decisions.serving import BaseServingDecisions
 from vllm.entrypoints.openai.decisions.strategies import DecisionLimits, state_text
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.exceptions import VLLMValidationError
 
 from .protocol import (
     DecisionUsage,
@@ -77,17 +77,13 @@ class ServingStructuredDecisions(BaseServingDecisions):
         self,
         request: StructuredDecisionRequest,
         raw_request: Request | None = None,
-    ) -> StructuredDecisionResponse | ErrorResponse:
-        if (error := await self._check_model(request)) is not None:  # type: ignore[arg-type]
-            return error
+    ) -> StructuredDecisionResponse:
+        await self._check_model(request)  # type: ignore[arg-type]
         renderer = self.strategy.context.online_renderer
-        if (
-            error := renderer.validate_chat_template(
-                request_chat_template=None,
-                chat_template_kwargs=request.chat_template_kwargs,
-            )
-        ) is not None:
-            return error
+        renderer.validate_chat_template(
+            request_chat_template=None,
+            chat_template_kwargs=request.chat_template_kwargs,
+        )
         engine_client = self.strategy.context.engine_client
         if engine_client.errored:
             raise engine_client.dead_error
@@ -125,10 +121,8 @@ class ServingStructuredDecisions(BaseServingDecisions):
                 data_parallel_rank=self._get_data_parallel_rank(raw_request),
                 **read_kwargs,
             )
-        except StructuredDecisionError as e:
-            return self.create_error_response(e)
         except asyncio.CancelledError:
-            return self.create_error_response("Client disconnected")
+            raise VLLMValidationError("Client disconnected") from None
 
         answers: dict[str, dict[str, Any]] = {}
         diagnostics: dict[str, QuestionDiagnostics] = {}

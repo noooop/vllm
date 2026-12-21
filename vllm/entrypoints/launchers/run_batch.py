@@ -59,12 +59,10 @@ from vllm.entrypoints.pooling.scoring.protocol import (
     ScoreRequest,
     ScoreResponse,
 )
-from vllm.entrypoints.serve import create_error_response
 from vllm.entrypoints.serve.engine.protocol import (
-    ErrorInfo,
-    ErrorResponse,
     OpenAIBaseModel,
 )
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
 from vllm.entrypoints.speech_to_text.transcription.protocol import (
     TranscriptionRequest,
     TranscriptionResponseVariant,
@@ -646,22 +644,20 @@ async def run_request(
     try:
         response = await serving_engine_func(request.body)
     except Exception as e:
-        response = create_error_response(e)
-
-    if isinstance(response, (StreamingResponse, AsyncIterable)):
-        return make_error_request_output(
-            request, error_msg="Request must not be sent in stream mode"
-        )
-
-    if isinstance(response, ErrorResponse):
+        info = error_info(e)
         return BatchRequestOutput(
             id=f"vllm-{random_uuid()}",
             custom_id=request.custom_id,
             response=BatchResponseData(
-                status_code=response.error.code,
+                status_code=info.code,
                 request_id=f"vllm-batch-{random_uuid()}",
             ),
-            error=response,
+            error={"error": info.model_dump()},
+        )
+
+    if isinstance(response, (StreamingResponse, AsyncIterable)):
+        return make_error_request_output(
+            request, error_msg="Request must not be sent in stream mode"
         )
 
     if isinstance(response, AllResponse):
@@ -773,7 +769,6 @@ def make_transcription_wrapper(
             TranscriptionResponseVariant
             | TranslationResponse
             | TranslationResponseVerbose
-            | ErrorResponse
         ):
             try:
                 # Download data from URL
@@ -800,13 +795,7 @@ def make_transcription_wrapper(
                     request = TranscriptionRequest.model_validate(request_dict)
             except Exception as e:
                 operation = "translation" if is_translation else "transcription"
-                return ErrorResponse(
-                    error=ErrorInfo(
-                        message=f"Failed to process {operation}: {str(e)}",
-                        type="BadRequestError",
-                        code=HTTPStatus.BAD_REQUEST.value,
-                    )
-                )
+                raise VLLMValidationError(f"Failed to process {operation}: {e}") from e
 
             return await handler_fn(audio_data, request)
 

@@ -14,13 +14,13 @@ from vllm.entrypoints.openai.models.protocol import BaseModelPath
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
 from vllm.entrypoints.pooling.base.serving import PoolingBaseServing
 from vllm.entrypoints.pooling.types import PoolingServeContext
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 from vllm.entrypoints.serve.engine.serving import BaseServing
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
 from vllm.entrypoints.serve.lora.protocol import (
     LoadLoRAAdapterRequest,
     UnloadLoRAAdapterRequest,
 )
-from vllm.exceptions import VLLMNotFoundError
+from vllm.exceptions import VLLMNotFoundError, VLLMValidationError
 from vllm.lora.request import LoRARequest
 
 MODEL_NAME = "vllm/tiny-random-LlamaForCausalLM"
@@ -84,10 +84,12 @@ async def test_load_lora_adapter_success():
 async def test_load_lora_adapter_missing_fields():
     serving_models = await _async_serving_models_init()
     request = LoadLoRAAdapterRequest(lora_name="", lora_path="")
-    response = await serving_models.load_lora_adapter(request)
-    assert isinstance(response, ErrorResponse)
-    assert response.error.type == "InvalidUserInput"
-    assert response.error.code == HTTPStatus.BAD_REQUEST
+    with pytest.raises(VLLMValidationError) as exc:
+        await serving_models.load_lora_adapter(request)
+    response = error_info(exc.value)
+    assert response.type == "BadRequestError"
+    assert response.param == "lora_name"
+    assert response.code == HTTPStatus.BAD_REQUEST
 
 
 @pytest.mark.asyncio
@@ -103,10 +105,11 @@ async def test_load_lora_adapter_duplicate():
     request = LoadLoRAAdapterRequest(
         lora_name="adapter1", lora_path="/path/to/adapter1"
     )
-    response = await serving_models.load_lora_adapter(request)
-    assert isinstance(response, ErrorResponse)
-    assert response.error.type == "InvalidUserInput"
-    assert response.error.code == HTTPStatus.BAD_REQUEST
+    with pytest.raises(VLLMValidationError) as exc:
+        await serving_models.load_lora_adapter(request)
+    response = error_info(exc.value)
+    assert response.type == "BadRequestError"
+    assert response.code == HTTPStatus.BAD_REQUEST
     assert len(serving_models.lora_requests) == 1
 
 
@@ -118,10 +121,11 @@ async def test_load_lora_adapter_base_model_name(load_inplace: bool):
     request = LoadLoRAAdapterRequest(
         lora_name=MODEL_NAME, lora_path="/path/to/adapter", load_inplace=load_inplace
     )
-    response = await serving_models.load_lora_adapter(request)
-    assert isinstance(response, ErrorResponse)
-    assert response.error.type == "InvalidUserInput"
-    assert response.error.code == HTTPStatus.BAD_REQUEST
+    with pytest.raises(VLLMValidationError) as exc:
+        await serving_models.load_lora_adapter(request)
+    response = error_info(exc.value)
+    assert response.type == "BadRequestError"
+    assert response.code == HTTPStatus.BAD_REQUEST
     assert len(serving_models.lora_requests) == 0
     mock_engine_client.add_lora.assert_not_called()
 
@@ -145,20 +149,22 @@ async def test_unload_lora_adapter_success():
 async def test_unload_lora_adapter_missing_fields():
     serving_models = await _async_serving_models_init()
     request = UnloadLoRAAdapterRequest(lora_name="", lora_int_id=None)
-    response = await serving_models.unload_lora_adapter(request)
-    assert isinstance(response, ErrorResponse)
-    assert response.error.type == "InvalidUserInput"
-    assert response.error.code == HTTPStatus.BAD_REQUEST
+    with pytest.raises(VLLMValidationError) as exc:
+        await serving_models.unload_lora_adapter(request)
+    response = error_info(exc.value)
+    assert response.type == "BadRequestError"
+    assert response.code == HTTPStatus.BAD_REQUEST
 
 
 @pytest.mark.asyncio
 async def test_unload_lora_adapter_not_found():
     serving_models = await _async_serving_models_init()
     request = UnloadLoRAAdapterRequest(lora_name="nonexistent_adapter")
-    response = await serving_models.unload_lora_adapter(request)
-    assert isinstance(response, ErrorResponse)
-    assert response.error.type == "NotFoundError"
-    assert response.error.code == HTTPStatus.NOT_FOUND
+    with pytest.raises(VLLMNotFoundError) as exc:
+        await serving_models.unload_lora_adapter(request)
+    response = error_info(exc.value)
+    assert response.type == "NotFoundError"
+    assert response.code == HTTPStatus.NOT_FOUND
 
 
 class _ConcretePoolingServing(PoolingBaseServing):

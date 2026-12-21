@@ -10,7 +10,7 @@ the exception: torch has no single error type for that (the zip reader raises
 `IndexError`, an empty payload raises `EOFError`), none of them is a
 `ValueError`, and the entrypoints' fallback therefore mapped them to 500.
 
-The assertions go through `create_error_response`, which is what actually turns
+The assertions go through `error_info`, which is what actually turns
 an exception into a status code, so they pin the HTTP answer rather than the
 exception class alone.
 """
@@ -24,7 +24,7 @@ import pytest
 import torch
 
 from vllm.entrypoints.serve.exception_handling.error_response import (
-    create_error_response,
+    error_info,
 )
 from vllm.exceptions import VLLMValidationError
 from vllm.multimodal.media import AudioEmbeddingMediaIO, ImageEmbeddingMediaIO
@@ -121,7 +121,7 @@ def test_unreadable_prompt_embeds_payload_is_a_client_error(model_config, payloa
         safe_load_prompt_embeds(model_config, _encode(payload))
 
     assert excinfo.value.parameter == "prompt_embeds"
-    assert int(create_error_response(excinfo.value).error.code) == 400
+    assert int(error_info(excinfo.value).code) == 400
 
 
 @pytest.mark.parametrize(
@@ -140,7 +140,7 @@ def test_unreadable_mm_embeds_payload_is_a_client_error(
         media_io_cls().load_bytes(payload)
 
     assert excinfo.value.parameter == parameter
-    assert int(create_error_response(excinfo.value).error.code) == 400
+    assert int(error_info(excinfo.value).code) == 400
 
 
 @pytest.mark.parametrize("payload", UNPARSABLE_PAYLOADS)
@@ -211,7 +211,7 @@ def test_memory_exhaustion_remains_a_server_error(error):
         load_torch_payload(b"not a torch payload", parameter="image_embeds")
 
     assert excinfo.value is error
-    assert int(create_error_response(excinfo.value).error.code) == 500
+    assert int(error_info(excinfo.value).code) == 500
 
 
 def test_client_payloads_are_always_loaded_on_cpu():
@@ -240,7 +240,7 @@ def test_a_payload_that_is_not_base64_is_still_a_client_error(model_config):
     with pytest.raises(ValueError) as excinfo:
         safe_load_prompt_embeds(model_config, b"!!!!not base64!!!!")
 
-    assert int(create_error_response(excinfo.value).error.code) == 400
+    assert int(error_info(excinfo.value).code) == 400
 
 
 def test_a_str_payload_loads_like_bytes(model_config):
@@ -262,4 +262,4 @@ def test_a_non_ascii_str_payload_is_a_client_error(model_config):
     with pytest.raises(ValueError) as excinfo:
         safe_load_prompt_embeds(model_config, "QUJDé")
 
-    assert int(create_error_response(excinfo.value).error.code) == 400
+    assert int(error_info(excinfo.value).code) == 400

@@ -14,7 +14,7 @@ from vllm.entrypoints.openai.responses.protocol import (
     StreamingResponsesResponse,
 )
 from vllm.entrypoints.openai.responses.serving import OpenAIServingResponses
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.engine.protocol import ErrorBody
 from vllm.entrypoints.serve.utils.api_utils import (
     load_aware_call,
     validate_json_request,
@@ -47,9 +47,9 @@ async def _convert_stream_to_sse_events(
     dependencies=[Depends(validate_json_request)],
     responses={
         HTTPStatus.OK.value: {"content": {"text/event-stream": {}}},
-        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-        HTTPStatus.NOT_FOUND.value: {"model": ErrorResponse},
-        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
+        HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+        HTTPStatus.NOT_FOUND.value: {"model": ErrorBody},
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
     },
 )
 @with_cancellation
@@ -61,12 +61,7 @@ async def create_responses(request: ResponsesRequest, raw_request: Request):
 
     generator = await handler.create_responses(request, raw_request)
 
-    if isinstance(generator, ErrorResponse):
-        return JSONResponse(
-            content=generator.model_dump(mode="json", by_alias=True),
-            status_code=generator.error.code,
-        )
-    elif isinstance(generator, ResponsesResponse):
+    if isinstance(generator, ResponsesResponse):
         return JSONResponse(content=generator.model_dump(mode="json", by_alias=True))
 
     return StreamingResponse(
@@ -92,12 +87,7 @@ async def retrieve_responses(
         stream=stream,
     )
 
-    if isinstance(response, ErrorResponse):
-        return JSONResponse(
-            content=response.model_dump(mode="json", by_alias=True),
-            status_code=response.error.code,
-        )
-    elif isinstance(response, ResponsesResponse):
+    if isinstance(response, ResponsesResponse):
         return JSONResponse(content=response.model_dump(mode="json", by_alias=True))
     return StreamingResponse(
         content=_convert_stream_to_sse_events(response), media_type="text/event-stream"
@@ -113,11 +103,6 @@ async def cancel_responses(response_id: str, raw_request: Request):
 
     response = await handler.cancel_responses(response_id)
 
-    if isinstance(response, ErrorResponse):
-        return JSONResponse(
-            content=response.model_dump(mode="json", by_alias=True),
-            status_code=response.error.code,
-        )
     return JSONResponse(content=response.model_dump(mode="json", by_alias=True))
 
 

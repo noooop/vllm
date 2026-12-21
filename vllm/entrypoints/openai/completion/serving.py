@@ -34,9 +34,11 @@ from vllm.entrypoints.openai.completion.protocol import (
 )
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
 from vllm.entrypoints.serve.engine.protocol import (
-    ErrorResponse,
     PromptTokenUsageInfo,
     UsageInfo,
+)
+from vllm.entrypoints.serve.exception_handling.error_response import (
+    streaming_error_json,
 )
 from vllm.entrypoints.serve.utils.api_utils import get_max_tokens, should_include_usage
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
@@ -516,27 +518,25 @@ class OpenAIServingCompletion(GenerateBaseServing):
     async def render_completion_request(
         self,
         request: CompletionRequest,
-    ) -> list[EngineInput] | ErrorResponse:
+    ) -> list[EngineInput]:
         """Validate the model and preprocess a completion request.
 
         Delegates preprocessing logic to OnlineRenderer, adding the
         engine-aware checks (LoRA model validation, engine health).
 
         Returns:
-            A list of engine_inputs on success, or an ErrorResponse on failure.
+            A list of engine_inputs on success.
 
         """
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            return error_check_ret
+        await self._check_model(request)
 
         self._preflight(request.n or 1)
 
         if request.stop and self.renderer.tokenizer is None:
             # Reject before a streaming response can send its HTTP status.
-            return self.create_error_response(
+            raise VLLMValidationError(
                 STOP_STRINGS_REQUIRE_TOKENIZER_ERROR,
-                param="stop",
+                parameter="stop",
             )
 
         retain_offsets = self._needs_echo_offsets(request)
@@ -551,7 +551,7 @@ class OpenAIServingCompletion(GenerateBaseServing):
         self,
         request: CompletionRequest,
         raw_request: Request | None = None,
-    ) -> AsyncGenerator[str, None] | CompletionResponse | ErrorResponse:
+    ) -> AsyncGenerator[str, None] | CompletionResponse:
         """Completion API similar to OpenAI's API.
 
         See https://platform.openai.com/docs/api-reference/completions/create
@@ -567,16 +567,13 @@ class OpenAIServingCompletion(GenerateBaseServing):
         self,
         request: CompletionRequest,
         raw_request: Request | None = None,
-    ) -> AsyncGenerator[str, None] | CompletionResponse | ErrorResponse:
+    ) -> AsyncGenerator[str, None] | CompletionResponse:
         if request.stream and request.use_beam_search:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "Streaming is not currently supported with beam search"
             )
 
         result = await self.render_completion_request(request)
-        if isinstance(result, ErrorResponse):
-            return result
-
         engine_inputs = result
 
         request_id = f"cmpl-{self._base_request_id(raw_request, request.request_id)}"
@@ -750,7 +747,7 @@ class OpenAIServingCompletion(GenerateBaseServing):
                             delta=False,
                         )
         except asyncio.CancelledError:
-            return self.create_error_response("Client disconnected")
+            raise VLLMValidationError("Client disconnected") from None
 
         return response
 
@@ -1122,12 +1119,10 @@ class OpenAIServingCompletion(GenerateBaseServing):
             # report to FastAPI middleware aggregate usage across all choices
             request_metadata.final_usage_info = final_usage_info
 
-        except GenerationError as e:
-            yield f"data: {self._convert_generation_error_to_streaming_response(e)}\n\n"
         except Exception as e:
-            logger.exception("Error in completion stream generator.")
-            data = self.create_streaming_error_response(e)
-            yield f"data: {data}\n\n"
+            if not isinstance(e, GenerationError):
+                logger.exception("Error in completion stream generator.")
+            yield f"data: {streaming_error_json(e)}\n\n"
         yield "data: [DONE]\n\n"
 
     def request_output_to_completion_response(

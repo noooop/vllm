@@ -20,7 +20,7 @@ from vllm.entrypoints.serve.utils.api_utils import (
     with_cancellation,
 )
 
-from ...serve.engine.protocol import ErrorResponse
+from ...serve.engine.protocol import ErrorBody
 from .protocol import (
     AbortRequestsRequest,
     GenerateRequest,
@@ -57,9 +57,9 @@ async def _send_parts(parts: list[bytes]) -> AsyncGenerator[bytes, None]:
     dependencies=[Depends(validate_json_request)],
     responses={
         HTTPStatus.OK.value: {"content": {"text/event-stream": {}}},
-        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-        HTTPStatus.NOT_FOUND.value: {"model": ErrorResponse},
-        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
+        HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+        HTTPStatus.NOT_FOUND.value: {"model": ErrorBody},
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
     },
 )
 @with_cancellation
@@ -71,12 +71,7 @@ async def generate(request: GenerateRequest, raw_request: Request):
 
     generator = await handler.serve_tokens(request, raw_request)
 
-    if isinstance(generator, ErrorResponse):
-        return JSONResponse(
-            content=generator.model_dump(), status_code=generator.error.code
-        )
-
-    elif isinstance(generator, RenderedGenerateResponse):
+    if isinstance(generator, RenderedGenerateResponse):
         return StreamingResponse(
             _send_parts(generator.parts),
             media_type="application/json",

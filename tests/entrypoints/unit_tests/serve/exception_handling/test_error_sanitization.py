@@ -122,7 +122,7 @@ class TestAffectedModulesUseSanitize:
     @pytest.mark.parametrize(
         "module",
         [
-            "vllm.entrypoints.anthropic.serving",
+            "vllm.entrypoints.serve.exception_handling.error_response",
             "vllm.entrypoints.speech_to_text.realtime.connection",
         ],
     )
@@ -142,18 +142,18 @@ class TestAffectedModulesUseSanitize:
 def test_engine_dead_error_response_hides_log_oriented_message():
     """Clients get a generic message with no reference to server internals."""
     from vllm.entrypoints.serve.exception_handling.error_response import (
-        create_error_response,
+        error_info,
     )
     from vllm.v1.engine.exceptions import EngineDeadError
 
     exc = EngineDeadError()
-    err = create_error_response(exc)
+    err = error_info(exc)
 
-    assert err.error.code == 500
-    assert err.error.type == "InternalServerError"
-    assert err.error.message == EngineDeadError.CLIENT_MESSAGE
-    assert "stack trace" not in err.error.message
-    assert "log" not in err.error.message
+    assert err.code == 500
+    assert err.type == "InternalServerError"
+    assert err.message == EngineDeadError.CLIENT_MESSAGE
+    assert "stack trace" not in err.message
+    assert "log" not in err.message
     assert "stack trace (above)" in str(exc)
 
 

@@ -51,10 +51,9 @@ from vllm.entrypoints.openai.chat_completion.protocol import (
 )
 from vllm.entrypoints.openai.chat_completion.serving import OpenAIServingChat
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
-from vllm.entrypoints.serve.engine.protocol import ErrorInfo, ErrorResponse, UsageInfo
-from vllm.entrypoints.serve.exception_handling.utils import sanitize_message
+from vllm.entrypoints.serve.engine.protocol import UsageInfo
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
-from vllm.exceptions import VLLMValidationError
 from vllm.inputs import EngineInput
 from vllm.logger import init_logger
 from vllm.renderers.chat_utils.types import ConversationMessage
@@ -72,16 +71,6 @@ from vllm.renderers.params import (
 )
 
 logger = init_logger(__name__)
-
-
-class _StreamError(Exception):
-    """Carries the ErrorInfo from an upstream ErrorResponse through the stream
-    converter so the SSE `error` event can reuse its status code to pick the
-    Anthropic error type."""
-
-    def __init__(self, error_info: ErrorInfo) -> None:
-        super().__init__(error_info.message)
-        self.error_info = error_info
 
 
 class _CountTokensChatRequest(ChatCompletionRequest):
@@ -253,8 +242,6 @@ class DisabledThinkingEffortResolver:
             result = await self._renderer.render_chat(request)
         except Exception:
             logger.debug("Rendering reasoning_effort=%r failed", effort, exc_info=True)
-            return None
-        if isinstance(result, ErrorResponse):
             return None
         _, (engine_input,) = result
         components = extract_prompt_components(
@@ -923,7 +910,7 @@ class AnthropicServingMessages(OpenAIServingChat):
         self,
         request: AnthropicMessagesRequest,
         raw_request: Request | None = None,
-    ) -> AsyncGenerator[str, None] | AnthropicMessagesResponse | ErrorResponse:
+    ) -> AsyncGenerator[str, None] | AnthropicMessagesResponse:
         """Messages API similar to Anthropic's API.
 
         See https://docs.anthropic.com/en/api/messages
@@ -943,10 +930,7 @@ class AnthropicServingMessages(OpenAIServingChat):
             logger.debug("Convert to OpenAI request %s", chat_req.model_dump_json())
         generator = await self.create_chat_completion(chat_req, raw_request)
 
-        if isinstance(generator, ErrorResponse):
-            return generator
-
-        elif isinstance(generator, ChatCompletionResponse):
+        if isinstance(generator, ChatCompletionResponse):
             return self.messages_full_converter(generator)
 
         return generator
@@ -1017,7 +1001,7 @@ class AnthropicServingMessages(OpenAIServingChat):
 
     async def message_stream_converter(
         self,
-        generator: AsyncGenerator[ChatCompletionStreamResponse | ErrorResponse, None],
+        generator: AsyncGenerator[ChatCompletionStreamResponse, None],
     ) -> AsyncGenerator[str, None]:
         try:
 
@@ -1128,8 +1112,6 @@ class AnthropicServingMessages(OpenAIServingChat):
                 return events
 
             async for origin_chunk in generator:
-                if isinstance(origin_chunk, ErrorResponse):
-                    raise _StreamError(origin_chunk.error)
                 if first_item:
                     chunk = AnthropicStreamEvent(
                         type="message_start",
@@ -1329,16 +1311,9 @@ class AnthropicServingMessages(OpenAIServingChat):
             logger.exception("Error in message stream converter.")
             for event in stop_active_block():
                 yield event
-            if isinstance(e, _StreamError):
-                # Reuse the ErrorResponse status code so the SSE error event
-                # uses the same Anthropic vocabulary as the non-streaming
-                # path (e.g. overloaded_error, not_found_error). The message
-                # was already sanitized by create_error_response upstream.
-                error_type = translate_error_type(e.error_info.code)
-                message = e.error_info.message
-            else:
-                error_type = "api_error"
-                message = sanitize_message(str(e))
+            info = error_info(e)
+            error_type = translate_error_type(info.code)
+            message = info.message
             error_response = AnthropicStreamEvent(
                 type="error",
                 error=AnthropicError(type=error_type, message=message),
@@ -1350,7 +1325,7 @@ class AnthropicServingMessages(OpenAIServingChat):
         self,
         request: AnthropicCountTokensRequest,
         raw_request: Request | None = None,
-    ) -> AnthropicCountTokensResponse | ErrorResponse:
+    ) -> AnthropicCountTokensResponse:
         """Implements Anthropic's messages.count_tokens endpoint."""
         disabled_thinking_effort = (
             await self.disabled_thinking_effort_resolver.resolve_for(request)
@@ -1365,9 +1340,6 @@ class AnthropicServingMessages(OpenAIServingChat):
             enforce_max_tokenize_tokens=True,
             skip_mm_cache=True,
         )
-
-        if isinstance(result, ErrorResponse):
-            return result
 
         _, engine_inputs = result
 
@@ -1393,15 +1365,12 @@ class AnthropicServingMessages(OpenAIServingChat):
         enforce_max_tokenize_tokens: bool = False,
         *,
         skip_mm_cache: bool = False,
-    ) -> tuple[list[ConversationMessage], list[EngineInput]] | ErrorResponse:
+    ) -> tuple[list[ConversationMessage], list[EngineInput]]:
         if enforce_max_tokenize_tokens:
-            try:
-                tok_params = apply_max_tokenize_tokens(
-                    request.build_tok_params(self.model_config),
-                    self.max_tokenize_tokens,
-                )
-            except VLLMValidationError as e:
-                return self.create_error_response(str(e))
+            tok_params = apply_max_tokenize_tokens(
+                request.build_tok_params(self.model_config),
+                self.max_tokenize_tokens,
+            )
         return await super().render_chat_request(
             request, tok_params=tok_params, skip_mm_cache=skip_mm_cache
         )

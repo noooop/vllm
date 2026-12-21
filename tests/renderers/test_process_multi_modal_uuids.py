@@ -8,7 +8,7 @@ import pytest
 from vllm.assets.image import ImageAsset
 from vllm.assets.video import VideoAsset
 from vllm.config import CacheConfig, ECTransferConfig, ModelConfig, VllmConfig
-from vllm.entrypoints.serve import create_error_response
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
 from vllm.exceptions import VLLMValidationError
 from vllm.multimodal.parse import parse_mm_uuids
 from vllm.renderers.hf import HfRenderer
@@ -69,8 +69,8 @@ def test_text_only_model_mm_data_maps_to_bad_request():
             mm_processor_kwargs=None,
         )
 
-    error_response = create_error_response(exc_info.value)
-    assert error_response.error.code == HTTPStatus.BAD_REQUEST
+    error_response = error_info(exc_info.value)
+    assert error_response.code == HTTPStatus.BAD_REQUEST
 
 
 def test_multi_modal_uuids_length_mismatch_raises():

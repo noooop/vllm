@@ -9,7 +9,6 @@ from vllm.entrypoints.openai.models.serving import (
     OpenAIModelRegistry,
     OpenAIServingModels,
 )
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 from vllm.entrypoints.serve.engine.serving import BaseServing
 from vllm.entrypoints.serve.tokenize.protocol import (
     DetokenizeRequest,
@@ -20,7 +19,6 @@ from vllm.entrypoints.serve.tokenize.protocol import (
     TokenizerInfoResponse,
 )
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
-from vllm.exceptions import VLLMValidationError
 from vllm.inputs import TokensPrompt, tokens_input
 from vllm.renderers.online_renderer import OnlineRenderer
 from vllm.renderers.params import apply_max_tokenize_tokens, resolve_max_tokenize_tokens
@@ -53,18 +51,13 @@ class ServingTokenization(BaseServing):
         self,
         request: TokenizeRequest,
         raw_request: Request,
-    ) -> TokenizeResponse | ErrorResponse:
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            return error_check_ret
+    ) -> TokenizeResponse:
+        await self._check_model(request)
 
-        try:
-            tok_params = apply_max_tokenize_tokens(
-                request.build_tok_params(self.model_config),
-                self.max_tokenize_tokens,
-            )
-        except VLLMValidationError as e:
-            return self.create_error_response(str(e))
+        tok_params = apply_max_tokenize_tokens(
+            request.build_tok_params(self.model_config),
+            self.max_tokenize_tokens,
+        )
 
         request_id = f"tokenize-{self._base_request_id(raw_request)}"
 
@@ -80,8 +73,6 @@ class ServingTokenization(BaseServing):
                 skip_mm_cache=True,
                 tok_params=tok_params,
             )
-            if isinstance(rendered, ErrorResponse):
-                return rendered
             _, engine_inputs = rendered
         elif isinstance(request, TokenizeChatRequest):
             tool_dicts = (
@@ -89,12 +80,10 @@ class ServingTokenization(BaseServing):
                 if request.tools is None
                 else [tool.model_dump() for tool in request.tools]
             )
-            error_check_ret = self.online_renderer.validate_chat_template(
+            self.online_renderer.validate_chat_template(
                 request_chat_template=request.chat_template,
                 chat_template_kwargs=request.chat_template_kwargs,
             )
-            if error_check_ret is not None:
-                return error_check_ret
 
             _, engine_inputs = await self.online_renderer.preprocess_chat(
                 request,
@@ -144,18 +133,13 @@ class ServingTokenization(BaseServing):
         self,
         request: DetokenizeRequest,
         raw_request: Request,
-    ) -> DetokenizeResponse | ErrorResponse:
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            return error_check_ret
+    ) -> DetokenizeResponse:
+        await self._check_model(request)
 
-        try:
-            tok_params = apply_max_tokenize_tokens(
-                request.build_tok_params(self.model_config),
-                self.max_tokenize_tokens,
-            )
-        except VLLMValidationError as e:
-            return self.create_error_response(str(e))
+        tok_params = apply_max_tokenize_tokens(
+            request.build_tok_params(self.model_config),
+            self.max_tokenize_tokens,
+        )
 
         request_id = f"tokenize-{self._base_request_id(raw_request)}"
 
@@ -178,7 +162,7 @@ class ServingTokenization(BaseServing):
 
     async def get_tokenizer_info(
         self,
-    ) -> TokenizerInfoResponse | ErrorResponse:
+    ) -> TokenizerInfoResponse:
         """Get comprehensive tokenizer information."""
         tokenizer = self.renderer.get_tokenizer()
         chat_template = self.online_renderer.chat_template_config.chat_template

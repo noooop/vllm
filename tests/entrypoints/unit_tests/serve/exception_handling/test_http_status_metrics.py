@@ -12,6 +12,7 @@ from argparse import Namespace
 import httpx
 import pytest
 from fastapi import HTTPException
+from jinja2 import UndefinedError
 from prometheus_client import CollectorRegistry
 
 from vllm.entrypoints.launchers.api_server.entry import build_app
@@ -109,6 +110,10 @@ def app(registry):
     async def raise_overflow_error():
         raise OverflowError("number too large")
 
+    @app.get("/raise_template_error")
+    async def raise_template_error():
+        raise UndefinedError("missing template variable")
+
     @app.get("/raise_not_implemented_error")
     async def raise_not_implemented_error():
         raise NotImplementedError("feature not supported")
@@ -156,6 +161,7 @@ def _get_http_requests_total(registry, method: str, handler: str):
         ("/raise_value_error", "4xx", 400, {}),
         ("/raise_type_error", "4xx", 400, {}),
         ("/raise_overflow_error", "4xx", 400, {}),
+        ("/raise_template_error", "4xx", 400, {}),
         ("/raise_not_implemented_error", "5xx", 501, {}),
         ("/raise_runtime_error", "5xx", 500, {}),
         ("/success", "2xx", 200, {}),
@@ -170,6 +176,7 @@ def _get_http_requests_total(registry, method: str, handler: str):
         "ValueError->4xx",
         "TypeError->4xx",
         "OverflowError->4xx",
+        "UndefinedError->4xx",
         "NotImplementedError->5xx",
         "RuntimeError->5xx",
         "success->2xx",
@@ -201,6 +208,8 @@ async def test_http_requests_total_records_correct_status(
     assert response.status_code == expected_http_code, (
         f"Expected HTTP {expected_http_code} for {endpoint}, got {response.status_code}"
     )
+    if expected_http_code == 400:
+        assert response.json()["error"]["type"] == "BadRequestError"
 
     # Verify Prometheus recorded the correct status group
     metrics = _get_http_requests_total(registry, "GET", endpoint)

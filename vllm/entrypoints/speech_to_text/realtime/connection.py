@@ -5,7 +5,6 @@ import asyncio
 import contextlib
 import json
 from collections.abc import AsyncGenerator
-from http import HTTPStatus
 from typing import cast
 from uuid import uuid4
 
@@ -15,7 +14,7 @@ from fastapi import WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from vllm import envs
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse, UsageInfo
+from vllm.entrypoints.serve.engine.protocol import UsageInfo
 from vllm.entrypoints.serve.exception_handling.utils import sanitize_message
 from vllm.exceptions import VLLMValidationError
 from vllm.logger import init_logger
@@ -89,17 +88,6 @@ class RealtimeConnection:
         finally:
             await self.cleanup()
 
-    def _check_model(self, model: str | None) -> None | ErrorResponse:
-        if self.serving._is_model_supported(model):
-            return None
-
-        return self.serving.create_error_response(
-            message=f"The model `{model}` does not exist.",
-            err_type="NotFoundError",
-            status_code=HTTPStatus.NOT_FOUND,
-            param="model",
-        )
-
     async def handle_event(self, event: dict):
         """Route events to handlers.
 
@@ -115,9 +103,13 @@ class RealtimeConnection:
             if session_update.model is None:
                 await self.send_error("Missing required field: model", "invalid_event")
                 return
-            err = self._check_model(session_update.model)
-            if err is not None:
-                await self.send_error(err.error.message, "model_not_found")
+            if not self.serving._is_model_supported(session_update.model):
+                await self.send_error(
+                    sanitize_message(
+                        f"The model `{session_update.model}` does not exist."
+                    ),
+                    "model_not_found",
+                )
                 return
             model_cls = cast(type[SupportsTranscription], self.serving.model_cls)
             try:

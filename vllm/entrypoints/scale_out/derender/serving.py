@@ -16,9 +16,10 @@ from vllm.entrypoints.openai.models.serving import (
     OpenAIModelRegistry,
     OpenAIServingModels,
 )
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse, UsageInfo
+from vllm.entrypoints.serve.engine.protocol import UsageInfo
 from vllm.entrypoints.serve.engine.serving import BaseServing
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
+from vllm.exceptions import VLLMValidationError
 from vllm.inputs import EngineInput
 from vllm.logger import init_logger
 from vllm.renderers.online_derenderer import OnlineDerenderer, resolve_prompt_tokens
@@ -79,7 +80,7 @@ class ServingDerender(BaseServing):
     def _validate_derender_bounds(
         self,
         generate_responses: list[GenerateTokensResponse],
-    ) -> ErrorResponse | None:
+    ) -> None:
         """Reject derender payloads that exceed resource bounds.
 
         Runs before any tokenizer.decode() or parser invocation to prevent
@@ -91,7 +92,7 @@ class ServingDerender(BaseServing):
         max_logprobs = self.model_config.max_logprobs
 
         if len(generate_responses) > max_n:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 f"generate_responses count ({len(generate_responses)}) "
                 f"exceeds server maximum ({max_n}). "
                 f"Set VLLM_MAX_N_SEQUENCES to increase this limit."
@@ -99,21 +100,21 @@ class ServingDerender(BaseServing):
 
         for gen in generate_responses:
             if len(gen.choices) > max_n:
-                return self.create_error_response(
+                raise VLLMValidationError(
                     f"choices count ({len(gen.choices)}) in response "
                     f"'{gen.request_id}' exceeds server maximum ({max_n})."
                 )
 
             for choice in gen.choices:
                 if choice.token_ids and len(choice.token_ids) > max_model_len:
-                    return self.create_error_response(
+                    raise VLLMValidationError(
                         f"token_ids length ({len(choice.token_ids)}) in "
                         f"choice {choice.index} exceeds "
                         f"max_model_len ({max_model_len})."
                     )
                 if choice.logprobs and choice.logprobs.content:
                     if len(choice.logprobs.content) > max_model_len:
-                        return self.create_error_response(
+                        raise VLLMValidationError(
                             f"logprobs.content length "
                             f"({len(choice.logprobs.content)}) in "
                             f"choice {choice.index} exceeds "
@@ -125,7 +126,7 @@ class ServingDerender(BaseServing):
                             and entry.top_logprobs
                             and len(entry.top_logprobs) > max_logprobs
                         ):
-                            return self.create_error_response(
+                            raise VLLMValidationError(
                                 f"top_logprobs count "
                                 f"({len(entry.top_logprobs)}) in "
                                 f"choice {choice.index} exceeds "
@@ -133,7 +134,7 @@ class ServingDerender(BaseServing):
                             )
 
             if gen.prompt_logprobs and len(gen.prompt_logprobs) > max_model_len:
-                return self.create_error_response(
+                raise VLLMValidationError(
                     f"prompt_logprobs length ({len(gen.prompt_logprobs)}) "
                     f"in response '{gen.request_id}' exceeds "
                     f"max_model_len ({max_model_len})."
@@ -144,12 +145,12 @@ class ServingDerender(BaseServing):
     def _validate_prompt_token_ids(
         self,
         prompt_token_ids: list[list[int] | None],
-    ) -> ErrorResponse | None:
+    ) -> None:
         """Reject caller-supplied prompt_token_ids longer than max_model_len."""
         max_model_len = self.model_config.max_model_len
         for ids in prompt_token_ids:
             if ids is not None and len(ids) > max_model_len:
-                return self.create_error_response(
+                raise VLLMValidationError(
                     f"prompt_token_ids length ({len(ids)}) exceeds "
                     f"max_model_len ({max_model_len})."
                 )
@@ -158,7 +159,7 @@ class ServingDerender(BaseServing):
     async def derender_chat_response(
         self,
         request: DerenderChatRequest,
-    ) -> ChatCompletionResponse | ErrorResponse:
+    ) -> ChatCompletionResponse:
         """Postprocess a GenerateResponse into a ChatCompletionResponse.
 
         Non-streaming only: expects the complete GenerateResponse with all
@@ -168,20 +169,14 @@ class ServingDerender(BaseServing):
         output into (reasoning, content, tool_calls).  Otherwise falls
         back to plain detokenization.
         """
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            return error_check_ret
+        await self._check_model(request)
 
-        bounds_error = self._validate_derender_bounds([request.generate_response])
-        if bounds_error is not None:
-            return bounds_error
+        self._validate_derender_bounds([request.generate_response])
 
-        prompt_ids_error = self._validate_prompt_token_ids([request.prompt_token_ids])
-        if prompt_ids_error is not None:
-            return prompt_ids_error
+        self._validate_prompt_token_ids([request.prompt_token_ids])
 
         if self.online_derenderer.parser is not None and request.chat_request is None:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "chat_request is required when a tool or reasoning parser is "
                 "configured because plain detokenization would leak raw parser "
                 "markup into content."
@@ -198,7 +193,7 @@ class ServingDerender(BaseServing):
                 request.prompt_token_ids,
             )
         except ValueError as exc:
-            return self.create_error_response(str(exc))
+            raise VLLMValidationError(str(exc)) from exc
 
         gen = request.generate_response
         prompt_tokens = resolve_prompt_tokens(request.prompt_tokens, gen.usage)
@@ -244,29 +239,23 @@ class ServingDerender(BaseServing):
     async def derender_completion_response(
         self,
         request: DerenderCompletionRequest,
-    ) -> CompletionResponse | ErrorResponse:
+    ) -> CompletionResponse:
         """Postprocess a list of GenerateResponses into a CompletionResponse.
 
         Non-streaming only.  Mirrors the multi-prompt completions case: one
         GenerateResponse per prompt, parallel to the list[GenerateRequest]
         from /v1/completions/render.
         """
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            return error_check_ret
+        await self._check_model(request)
 
         responses = request.generate_responses
         if not responses:
-            return self.create_error_response("generate_responses must not be empty")
+            raise VLLMValidationError("generate_responses must not be empty")
 
-        bounds_error = self._validate_derender_bounds(responses)
-        if bounds_error is not None:
-            return bounds_error
+        self._validate_derender_bounds(responses)
 
         if request.prompt_token_ids is not None:
-            prompt_ids_error = self._validate_prompt_token_ids(request.prompt_token_ids)
-            if prompt_ids_error is not None:
-                return prompt_ids_error
+            self._validate_prompt_token_ids(request.prompt_token_ids)
 
         (
             choices,
@@ -311,21 +300,19 @@ class ServingDerender(BaseServing):
     async def derender_chat_stream_response(
         self,
         request: DerenderChatStreamRequest,
-    ) -> tuple[ChatCompletionStreamResponse, DerenderStreamState] | ErrorResponse:
+    ) -> tuple[ChatCompletionStreamResponse, DerenderStreamState]:
         """Streaming counterpart to `derender_chat_response`.
 
         Processes one `GenerateStreamResponse` chunk and returns the
         derendered chunk together with the updated client carried state.
         """
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            return error_check_ret
+        await self._check_model(request)
 
         if request.chat_request is not None and request.chat_request.stop:
-            return self.create_error_response(_STREAM_STOP_STRINGS_ERROR)
+            raise VLLMValidationError(_STREAM_STOP_STRINGS_ERROR)
 
         if self.online_derenderer.parser is not None and request.chat_request is None:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "chat_request is required when a tool or reasoning parser is "
                 "configured because plain detokenization would leak raw parser "
                 "markup into content."
@@ -335,7 +322,7 @@ class ServingDerender(BaseServing):
             self.online_derenderer.parser is not None
             and request.prompt_token_ids is None
         ):
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "prompt_token_ids is required when a tool or reasoning "
                 "parser is configured. Without it parse_delta cannot tell "
                 "whether the prompt left reasoning open (e.g. a chat "
@@ -351,7 +338,7 @@ class ServingDerender(BaseServing):
         # avoid touching the tokenizer at all on a malformed chunk.
         num_choices = len(request.generate_chunk.choices)
         if num_choices > 1:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 f"derender_chat_stream expects at most one choice per chunk "
                 f"(got {num_choices})."
             )
@@ -374,7 +361,7 @@ class ServingDerender(BaseServing):
         )
         max_model_len = self.model_config.max_model_len
         if prompt_len + prior_len + delta_len > max_model_len:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 f"prompt_token_ids length ({prompt_len}) plus "
                 f"output_token_ids length ({prior_len}) plus delta "
                 f"({delta_len}) exceeds max_model_len ({max_model_len})."
@@ -402,7 +389,7 @@ class ServingDerender(BaseServing):
             logger.debug(
                 "derender stream replay failed: %s: %s", type(exc).__name__, exc
             )
-            return self.create_error_response("invalid stream_state: derender failed")
+            raise VLLMValidationError("invalid stream_state: derender failed") from exc
 
         if request.chat_request is not None and request.chat_request.return_token_ids:
             chunk.prompt_token_ids = request.generate_chunk.prompt_token_ids
@@ -420,22 +407,18 @@ class ServingDerender(BaseServing):
     async def derender_completion_stream_response(
         self,
         request: DerenderCompletionStreamRequest,
-    ) -> tuple[CompletionStreamResponse, DerenderStreamState] | ErrorResponse:
+    ) -> tuple[CompletionStreamResponse, DerenderStreamState]:
         """Streaming counterpart to `derender_completion_response`.
 
         Processes one `GenerateStreamResponse` chunk (one output sequence's
         delta) and returns the derendered chunk and updated state.
         """
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            return error_check_ret
+        await self._check_model(request)
 
         if request.completion_request is not None and request.completion_request.stop:
-            return self.create_error_response(_STREAM_STOP_STRINGS_ERROR)
+            raise VLLMValidationError(_STREAM_STOP_STRINGS_ERROR)
 
-        prompt_ids_error = self._validate_prompt_token_ids([request.prompt_token_ids])
-        if prompt_ids_error is not None:
-            return prompt_ids_error
+        self._validate_prompt_token_ids([request.prompt_token_ids])
 
         model_name = request.model or self.models.model_name()
         try:
@@ -451,11 +434,11 @@ class ServingDerender(BaseServing):
                 prompt_token_ids=request.prompt_token_ids,
             )
         except ValueError as exc:
-            return self.create_error_response(str(exc))
+            raise VLLMValidationError(str(exc)) from exc
         except (KeyError, IndexError) as exc:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 f"invalid stream_state: detokenization failed ({exc})"
-            )
+            ) from exc
 
         logger.debug(
             "derender_completion_stream request_id=%s model=%s delta_tokens=%d",

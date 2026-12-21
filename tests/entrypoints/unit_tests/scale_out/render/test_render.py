@@ -31,8 +31,9 @@ from vllm.entrypoints.scale_out.token_in_token_out.protocol import (
     MultiModalFeatures,
     PlaceholderRangeInfo,
 )
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
 from vllm.entrypoints.serve.utils.api_utils import create_json_response
+from vllm.exceptions import VLLMValidationError
 from vllm.renderers import BaseRenderer
 from vllm.renderers.online_renderer import OnlineRenderer
 from vllm.renderers.types import ChatTemplateConfig
@@ -93,9 +94,6 @@ def _build_serving_render(monkeypatch: pytest.MonkeyPatch) -> ServingRender:
     renderer.resolve_chat_params = BaseRenderer.resolve_chat_params.__get__(renderer)
     serving.online_renderer.effective_chat_template_kwargs = (
         OnlineRenderer.effective_chat_template_kwargs.__get__(serving.online_renderer)
-    )
-    serving.online_renderer.create_error_response = (
-        OnlineRenderer.create_error_response.__get__(serving.online_renderer)
     )
     serving.online_renderer.validate_chat_template = (
         OnlineRenderer.validate_chat_template.__get__(serving.online_renderer)
@@ -221,13 +219,12 @@ async def test_render_completion_rejects_beam_search(monkeypatch: pytest.MonkeyP
         length_penalty=0.7,
     )
 
-    response = await serving.render_completion_request(request)
+    with pytest.raises(VLLMValidationError) as exc:
+        await serving.render_completion_request(request)
 
-    assert isinstance(response, ErrorResponse)
-    assert response.error.code == 400
-    assert (
-        response.error.message == "Beam search is not supported by the render endpoint"
-    )
+    response = error_info(exc.value)
+    assert response.code == 400
+    assert response.message == "Beam search is not supported by the render endpoint"
     render_completion.assert_not_awaited()
 
 
@@ -343,7 +340,7 @@ async def test_render_completion_hoists_transfer_params_for_every_prompt(
 
     responses = await serving.render_completion_request(request)
 
-    assert not isinstance(responses, ErrorResponse)
+    assert responses is not None
     assert len(responses) == 2
     for response in responses:
         assert response.kv_transfer_params == {"do_remote_prefill": True}
@@ -385,7 +382,7 @@ async def test_render_forwards_return_token_ids(
     )
 
     assert isinstance(chat, GenerateRequest)
-    assert not isinstance(completions, ErrorResponse)
+    assert completions is not None
     (completion,) = completions
     assert chat.return_token_ids == return_token_ids
     assert completion.return_token_ids == return_token_ids
@@ -405,11 +402,12 @@ async def test_render_responses_rejects_previous_response_id(
         previous_response_id="resp_previous",
     )
 
-    response = await serving.render_responses_request(request)
+    with pytest.raises(VLLMValidationError) as exc:
+        await serving.render_responses_request(request)
 
-    assert isinstance(response, ErrorResponse)
-    assert response.error.code == 400
-    assert response.error.param == "previous_response_id"
+    response = error_info(exc.value)
+    assert response.code == 400
+    assert response.param == "previous_response_id"
     render_responses.assert_not_awaited()
 
 
@@ -430,12 +428,13 @@ async def test_render_responses_rejects_empty_token_ids(
         ),
     )
 
-    response = await serving.render_responses_request(
-        ResponsesRequest(model=MODEL_NAME, input="Test prompt")
-    )
+    with pytest.raises(VLLMValidationError) as exc:
+        await serving.render_responses_request(
+            ResponsesRequest(model=MODEL_NAME, input="Test prompt")
+        )
 
-    assert isinstance(response, ErrorResponse)
-    assert response.error.message == "No token_ids rendered"
+    response = error_info(exc.value)
+    assert response.message == "No token_ids rendered"
 
 
 @pytest.mark.asyncio
@@ -468,7 +467,7 @@ async def test_render_responses_carries_reasoning_parser_kwargs(
 
     response = await serving.render_responses_request(request)
 
-    assert not isinstance(response, ErrorResponse)
+    assert response is not None
     assert response.reasoning_parser_kwargs is not None
     kwargs = response.reasoning_parser_kwargs.chat_template_kwargs
     if use_harmony:

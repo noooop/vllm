@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 from argparse import Namespace
-from http import HTTPStatus
 from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
@@ -10,9 +9,7 @@ from fastapi.routing import APIRoute
 
 from vllm.engine.protocol import EngineClient
 from vllm.entrypoints.launchers.utils.constants import DISABLED_ROUTE_TAG
-from vllm.entrypoints.serve.exception_handling.error_response import (
-    create_error_response,
-)
+from vllm.exceptions import DisabledEndpointError
 from vllm.logger import init_logger
 from vllm.tasks import SupportedTask
 
@@ -109,10 +106,7 @@ def register_scale_out_api_routers(
         logger.info(message)
 
         async def disabled_scale_out() -> JSONResponse:
-            error = create_error_response(
-                message, "PermissionDeniedError", HTTPStatus.FORBIDDEN
-            )
-            return JSONResponse(error.model_dump(), status_code=HTTPStatus.FORBIDDEN)
+            raise DisabledEndpointError(message)
 
         from .token_in_token_out.api_router import router as token_router
 

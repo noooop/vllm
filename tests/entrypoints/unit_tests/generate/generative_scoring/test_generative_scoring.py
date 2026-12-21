@@ -28,7 +28,8 @@ from vllm.entrypoints.generate.generative_scoring.serving import (
 )
 from vllm.entrypoints.openai.models.protocol import BaseModelPath
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
+from vllm.exceptions import GenerationError, VLLMValidationError
 from vllm.logprobs import Logprob
 from vllm.outputs import CompletionOutput, RequestOutput
 from vllm.tokenizers import get_tokenizer
@@ -256,10 +257,11 @@ class TestValidation:
         mock_engine = _create_mock_engine()
         serving = _create_serving(mock_engine)
         request = GenerativeScoringRequest(model=MODEL_NAME, **request_kwargs)
-        result = await serving.create_generative_scoring(request, None)
+        with pytest.raises(VLLMValidationError) as exc:
+            await serving.create_generative_scoring(request, None)
 
-        assert isinstance(result, ErrorResponse)
-        assert expected_error in result.error.message.lower()
+        result = error_info(exc.value)
+        assert expected_error in result.message.lower()
 
 
 class TestPromptBuilding:
@@ -394,10 +396,11 @@ class TestGeneration:
             items=[[200]],
             label_token_ids=[1234, 5678],
         )
-        result = await serving.create_generative_scoring(request, None)
+        with pytest.raises(GenerationError) as exc:
+            await serving.create_generative_scoring(request, None)
 
-        assert isinstance(result, ErrorResponse)
-        assert result.error.code == 500
+        result = error_info(exc.value)
+        assert result.code == 500
         log_exception.assert_not_called()
 
 

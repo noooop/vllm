@@ -31,10 +31,10 @@ from vllm.entrypoints.scale_out.token_in_token_out.protocol import (
     ReasoningParserKwargs,
     RenderedGenerateRequest,
 )
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 from vllm.entrypoints.serve.engine.serving import BaseServing
 from vllm.entrypoints.serve.utils.api_utils import get_max_tokens
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
+from vllm.exceptions import VLLMValidationError
 from vllm.inputs import EngineInput
 from vllm.logger import init_logger
 from vllm.multimodal.parse import MultiModalDataParser
@@ -122,7 +122,7 @@ class ServingRender(BaseServing):
         engine_chat_template_kwargs: (
             Callable[[dict[str, Any]], dict[str, Any]] | None
         ) = None,
-    ) -> GenerateRequest | ErrorResponse:
+    ) -> GenerateRequest:
         """Validate the model and preprocess a chat completion request.
 
         This is the authoritative implementation used directly by the
@@ -136,24 +136,18 @@ class ServingRender(BaseServing):
                 `parse_context` to drop API server only state.
 
         """
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            logger.error("Error with model %s", error_check_ret)
-            return error_check_ret
+        await self._check_model(request)
 
         if request.use_beam_search:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "Beam search is not supported by the render endpoint"
             )
 
         result = await self.online_renderer.render_chat(request, skip_mm_cache=True)
-        if isinstance(result, ErrorResponse):
-            return result
-
         _, engine_inputs = result
 
         if len(engine_inputs) != 1:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 f"Expected exactly 1 engine prompt, got {len(engine_inputs)}"
             )
 
@@ -162,7 +156,7 @@ class ServingRender(BaseServing):
         prompt_components = extract_prompt_components(self.model_config, engine_input)
         token_ids = prompt_components.token_ids
         if not token_ids:
-            return self.create_error_response("No token_ids rendered")
+            raise VLLMValidationError("No token_ids rendered")
         token_ids = list(token_ids)
 
         input_length = extract_prompt_len(self.model_config, engine_input)
@@ -243,7 +237,7 @@ class ServingRender(BaseServing):
         self,
         request: AnthropicMessagesRequest,
         raw_request: Request | None = None,
-    ) -> GenerateRequest | ErrorResponse:
+    ) -> GenerateRequest:
         """Validate the model and preprocess an Anthropic Messages request.
 
         Converts the request to the OpenAI chat format using the same
@@ -265,26 +259,22 @@ class ServingRender(BaseServing):
         self,
         request: CompletionRequest,
         raw_request: Request | None = None,
-    ) -> list[GenerateRequest] | ErrorResponse:
+    ) -> list[GenerateRequest]:
         """Validate the model and preprocess a completion request.
 
         This is the authoritative implementation used directly by the
         GPU-less render server and delegated to by OpenAIServingCompletion.
         """
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            return error_check_ret
+        await self._check_model(request)
 
         if request.use_beam_search:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "Beam search is not supported by the render endpoint"
             )
 
         result = await self.online_renderer.render_completion(
             request, skip_mm_cache=True
         )
-        if isinstance(result, ErrorResponse):
-            return result
         base_id = f"cmpl-{self._base_request_id(raw_request, request.request_id)}"
         generate_requests: list[GenerateRequest] = []
         for i, engine_input in enumerate(result):
@@ -293,7 +283,7 @@ class ServingRender(BaseServing):
             )
             token_ids = prompt_components.token_ids
             if not token_ids:
-                return self.create_error_response("No token_ids rendered")
+                raise VLLMValidationError("No token_ids rendered")
             token_ids = list(token_ids)
 
             input_length = extract_prompt_len(self.model_config, engine_input)
@@ -341,18 +331,13 @@ class ServingRender(BaseServing):
     async def render_responses_request(
         self,
         request: ResponsesRequest,
-    ) -> GenerateRequest | ErrorResponse:
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            return error_check_ret
+    ) -> GenerateRequest:
+        await self._check_model(request)
         if request.previous_response_id is not None:
-            return self.create_error_response(
-                message=(
-                    "previous_response_id is not supported by the stateless "
-                    "render endpoint."
-                ),
-                err_type="invalid_request_error",
-                param="previous_response_id",
+            raise VLLMValidationError(
+                "previous_response_id is not supported by the stateless "
+                "render endpoint.",
+                parameter="previous_response_id",
             )
 
         result = await self.online_renderer.render_responses(
@@ -362,14 +347,11 @@ class ServingRender(BaseServing):
             tool_server=self.tool_server,
             skip_mm_cache=True,
         )
-        if isinstance(result, ErrorResponse):
-            return result
-
         engine_input = result.engine_input
         prompt_components = extract_prompt_components(self.model_config, engine_input)
         token_ids = prompt_components.token_ids
         if not token_ids:
-            return self.create_error_response("No token_ids rendered")
+            raise VLLMValidationError("No token_ids rendered")
 
         input_length = extract_prompt_len(self.model_config, engine_input)
         max_tokens = get_max_tokens(

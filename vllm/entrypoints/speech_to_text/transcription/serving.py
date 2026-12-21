@@ -8,12 +8,15 @@ from fastapi import Request
 from vllm.engine.protocol import EngineClient
 from vllm.entrypoints.generate.base.protocol import RequestResponseMetadata
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
+from vllm.entrypoints.serve.exception_handling.error_response import (
+    streaming_error_json,
+)
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
 from vllm.exceptions import GenerationError
 from vllm.logger import init_logger
 from vllm.outputs import RequestOutput
 
-from ...serve.engine.protocol import ErrorResponse, UsageInfo
+from ...serve.engine.protocol import UsageInfo
 from ..base.serving import SpeechToTextBaseServing
 from .protocol import (
     TranscriptionDiarizedSegment,
@@ -62,7 +65,6 @@ class OpenAIServingTranscription(SpeechToTextBaseServing):
         | TranscriptionResponseVerbose
         | TranscriptionResponseDiarized
         | AsyncGenerator[str, None]
-        | ErrorResponse
     ):
         """Transcription API similar to OpenAI's API.
 
@@ -188,6 +190,5 @@ class OpenAIServingTranscription(SpeechToTextBaseServing):
             yield f"data: {done.model_dump_json()}\n\n"
         except Exception as e:
             logger.exception("Error in %s stream generator.", self.task_type)
-            data = self.create_streaming_error_response(e)
-            yield f"data: {data}\n\n"
+            yield f"data: {streaming_error_json(e)}\n\n"
         yield "data: [DONE]\n\n"

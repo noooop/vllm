@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import json
 from http import HTTPStatus
 from unittest.mock import MagicMock
 
@@ -12,7 +13,11 @@ from vllm.entrypoints.openai.models.serving import (
     OpenAIModelRegistry,
     OpenAIServingModels,
 )
-from vllm.exceptions import GenerationError
+from vllm.entrypoints.serve.exception_handling.error_response import (
+    error_info,
+    streaming_error_json,
+)
+from vllm.exceptions import GenerationError, RetryableRequestError, VLLMValidationError
 
 
 @pytest.mark.asyncio
@@ -43,29 +48,38 @@ async def test_raise_if_error_raises_generation_error():
     serving._raise_if_error(None, "test-request-id")  # should not raise
 
 
-@pytest.mark.asyncio
-async def test_convert_generation_error_to_streaming_response():
-    """Test _convert_generation_error_to_streaming_response output."""
-    mock_engine = MagicMock()
-    mock_engine.model_config = MagicMock()
-    mock_engine.model_config.max_model_len = 100
-    mock_models = MagicMock()
+@pytest.mark.parametrize(
+    "exc,code,error_type",
+    [
+        (GenerationError(), 500, "InternalServerError"),
+        (RetryableRequestError(), 503, "ServiceUnavailableError"),
+    ],
+)
+def test_streaming_generation_error(exc, code, error_type):
+    assert json.loads(streaming_error_json(exc)) == {
+        "error": {"message": str(exc), "type": error_type, "code": code, "param": None}
+    }
 
-    serving = GenerateBaseServing(
-        engine_client=mock_engine,
-        models=mock_models,
-        request_logger=None,
-    )
 
-    # create a GenerationError
-    gen_error = GenerationError("Internal server error")
-
-    # convert to streaming error response
-    error_json = serving._convert_generation_error_to_streaming_response(gen_error)
-
-    assert isinstance(error_json, str)
-    assert "Internal server error" in error_json
-    assert "InternalServerError" in error_json
+@pytest.mark.parametrize(
+    "parameter",
+    [
+        "input",
+        "previous_response_id",
+        "lora_name",
+        "encode_media_fragment",
+        "suffix",
+        "response_id",
+    ],
+)
+def test_validation_parameter_does_not_select_error_type(parameter):
+    info = error_info(VLLMValidationError("Invalid value", parameter=parameter))
+    assert info.model_dump() == {
+        "message": "Invalid value",
+        "type": "BadRequestError",
+        "param": parameter,
+        "code": 400,
+    }
 
 
 @pytest.mark.parametrize("skip", [False, True])

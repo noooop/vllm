@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from vllm.distributed.elastic_ep.external_elastic_ep import ExternalElasticEPScalePhase
 from vllm.engine.protocol import EngineClient
 from vllm.entrypoints.serve.elastic_ep.middleware import get_scaling_elastic_ep
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.engine.protocol import ErrorBody
 from vllm.entrypoints.serve.utils.api_utils import validate_json_request
 from vllm.logger import init_logger
 
@@ -30,9 +30,9 @@ router = APIRouter()
     dependencies=[Depends(validate_json_request)],
     responses={
         HTTPStatus.OK.value: {"model": dict},
-        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-        HTTPStatus.REQUEST_TIMEOUT.value: {"model": ErrorResponse},
-        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
+        HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+        HTTPStatus.REQUEST_TIMEOUT.value: {"model": ErrorBody},
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
     },
 )
 async def scale_elastic_ep(raw_request: Request):

@@ -3,11 +3,13 @@
 """Regression tests for Anthropic `error.type` translation (issue #57997)."""
 
 import json
+from http import HTTPStatus
 
 import pytest
 
 from vllm.entrypoints.anthropic.api_router import translate_error_response
-from vllm.entrypoints.serve.engine.protocol import ErrorInfo, ErrorResponse
+from vllm.entrypoints.serve.engine.protocol import ErrorInfo
+from vllm.exceptions import GracefulHTTPError
 
 pytestmark = pytest.mark.skip_global_cleanup
 
@@ -32,13 +34,11 @@ def test_error_type_is_translated_to_anthropic_vocabulary(
     status_code: int, expected_type: str
 ):
     response = translate_error_response(
-        ErrorResponse(
-            error=ErrorInfo(
-                message="boom",
-                # Deliberately use an internal type name to prove it is ignored.
-                type="NotFoundError",
-                code=status_code,
-            )
+        ErrorInfo(
+            message="boom",
+            # Deliberately use an internal type name to prove it is ignored.
+            type="NotFoundError",
+            code=status_code,
         )
     )
     assert response.status_code == status_code
@@ -62,17 +62,12 @@ async def test_stream_error_event_uses_translated_type(
     status_code: int, expected_type: str
 ):
     """The SSE error path must translate `error.type` the same way as the
-    non-streaming path, reusing the ErrorResponse status code."""
+    non-streaming path, reusing the ErrorBody status code."""
     from vllm.entrypoints.anthropic.serving import AnthropicServingMessages
 
     async def fake_generator():
-        yield ErrorResponse(
-            error=ErrorInfo(
-                message="boom",
-                type="InternalError",
-                code=status_code,
-            )
-        )
+        raise GracefulHTTPError("boom", HTTPStatus(status_code))
+        yield
 
     # The converter's error path does not touch instance attributes, so
     # __new__ bypasses __init__ safely here.
@@ -91,8 +86,7 @@ async def test_stream_error_event_uses_translated_type(
 
 @pytest.mark.asyncio
 async def test_stream_mid_stream_exception_maps_to_api_error():
-    """An exception raised mid-stream (not an ErrorResponse) surfaces as
-    `api_error` in the SSE error event."""
+    """An unexpected mid-stream failure surfaces as an api_error."""
     from vllm.entrypoints.anthropic.serving import AnthropicServingMessages
 
     async def failing_generator():

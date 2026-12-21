@@ -54,6 +54,7 @@ class TestValidationErrorParamFallback:
         body = json.loads(response.body)
 
         assert body["error"]["param"] == "body.messages"
+        assert body["error"]["type"] == "BadRequestError"
 
     @pytest.mark.asyncio
     async def test_param_fallback_does_not_crash_on_non_dict_error(self):

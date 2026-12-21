@@ -11,7 +11,6 @@ from collections.abc import Sequence as GenericSequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
-from http import HTTPStatus
 from typing import Any, cast
 
 import msgspec
@@ -43,16 +42,18 @@ from vllm.entrypoints.openai.chat_completion.stream_processor import (
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
 from vllm.entrypoints.serve.engine.protocol import (
     CompletionTokenUsageInfo,
-    ErrorResponse,
     PromptTokenUsageInfo,
     UsageInfo,
+)
+from vllm.entrypoints.serve.exception_handling.error_response import (
+    streaming_error_json,
 )
 from vllm.entrypoints.serve.utils.api_utils import get_max_tokens, should_include_usage
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
 from vllm.exceptions import (
     GenerationError,
     PromptUpdateMismatchError,
-    VLLMClientError,
+    UnsupportedMediaFragmentError,
     VLLMValidationError,
 )
 from vllm.inputs import EngineInput, MultiModalInput, TokensPrompt, mm_input
@@ -312,9 +313,7 @@ class ServingTokens(GenerateBaseServing):
         self,
         request: GenerateRequest,
         raw_request: Request | None = None,
-    ) -> (
-        GenerateResponse | RenderedGenerateResponse | ErrorResponse | AsyncIterator[str]
-    ):
+    ) -> GenerateResponse | RenderedGenerateResponse | AsyncIterator[str]:
         # The request keeps its referenced tensors until it finishes, so its
         # memory reservation lasts as long, through the end of a stream.
         reservations: list[MMTensorReservation] = []
@@ -335,16 +334,8 @@ class ServingTokens(GenerateBaseServing):
         request: GenerateRequest,
         raw_request: Request | None,
         mm_reservations: list[MMTensorReservation],
-    ) -> (
-        GenerateResponse
-        | RenderedGenerateResponse
-        | ErrorResponse
-        | AsyncGenerator[str, None]
-    ):
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            logger.error("Error with model %s", error_check_ret)
-            return error_check_ret
+    ) -> GenerateResponse | RenderedGenerateResponse | AsyncGenerator[str, None]:
+        await self._check_model(request)
 
         self._preflight()
 
@@ -355,24 +346,21 @@ class ServingTokens(GenerateBaseServing):
             or not self.model_config.is_multimodal_model
             or self.model_config.is_encoder_decoder
         ):
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "return_prompt_features requires a non-streaming request with "
                 "raw content_parts only and a decoder-only multimodal model."
             )
 
         if request.content_parts:
-            try:
-                self.renderer.validate_request_mm_kwargs(
-                    mm_processor_kwargs=request.mm_processor_kwargs,
-                    media_io_kwargs=request.media_io_kwargs,
-                )
-            except VLLMValidationError as exc:
-                return self.create_error_response(exc)
+            self.renderer.validate_request_mm_kwargs(
+                mm_processor_kwargs=request.mm_processor_kwargs,
+                media_io_kwargs=request.media_io_kwargs,
+            )
 
         fragment = request.encode_media_fragment
         if fragment:
             if not request.return_prompt_features:
-                return self.create_error_response(
+                raise VLLMValidationError(
                     "encode_media_fragment requires return_prompt_features."
                 )
             parts = request.content_parts or []
@@ -396,13 +384,10 @@ class ServingTokens(GenerateBaseServing):
                     )
                 )
             ):
-                return self.create_error_response(
+                raise UnsupportedMediaFragmentError(
                     "This request cannot be encoded as an independent media fragment.",
-                    err_type="MediaFragmentUnsupported",
-                    status_code=HTTPStatus.NOT_IMPLEMENTED,
                 )
 
-        lora_request = None
         lora_request = self._maybe_get_adapters(request, supports_default_mm_loras=True)
 
         model_name = self.models.model_name(lora_request)
@@ -418,23 +403,23 @@ class ServingTokens(GenerateBaseServing):
         sampling_params = request.sampling_params
         max_num_seqs = self.engine_client.vllm_config.scheduler_config.max_num_seqs
         if sampling_params.n > max_num_seqs:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 f"sampling_params.n must be at most the server's max_num_seqs "
                 f"({max_num_seqs}), got {sampling_params.n}."
             )
         # The stream schema has no field for the scores.
         if request.stream and sampling_params.prompt_logprob_token_ids is not None:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "prompt_logprob_token_ids are not available when stream=true."
             )
         if sampling_params.stop and not self.has_tokenizer:
             # Without a tokenizer (or with detokenization forced off) stop
             # strings would silently never be applied.
-            return self.create_error_response(STOP_STRINGS_REQUIRE_TOKENIZER_ERROR)
+            raise VLLMValidationError(STOP_STRINGS_REQUIRE_TOKENIZER_ERROR)
         if sampling_params.bad_words and not self.has_tokenizer:
             # bad_words are tokenized in the input processor, which skips
             # them without a tokenizer, so they would silently never apply.
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "sampling_params.bad_words requires a tokenizer, but this "
                 "server does not load one (--tokens-only or "
                 "--skip-tokenizer-init). Send the request to a server that "
@@ -443,7 +428,7 @@ class ServingTokens(GenerateBaseServing):
         if request.output_mode != "tokens" and not self.has_tokenizer:
             # The no-op detokenizer returns "", so without this check the
             # request would succeed with empty text.
-            return self.create_error_response(
+            raise VLLMValidationError(
                 f"output_mode={request.output_mode!r} requires a tokenizer, but "
                 "this server does not load one (--tokens-only or "
                 "--skip-tokenizer-init). Send the request to a server that "
@@ -458,63 +443,49 @@ class ServingTokens(GenerateBaseServing):
             history_tool_call_cnt = 0
             if self.online_derenderer.parser is not None:
                 if request.parse_context is None:
-                    return self.create_error_response(
+                    raise VLLMValidationError(
                         "output_mode='derender' requires parse_context on a "
                         "server with a tool or reasoning parser. Use the one "
                         "returned by /render."
                     )
                 history_tool_call_cnt = request.parse_context.history_tool_call_cnt
-                try:
-                    derender_request = request.parse_context.to_chat_request()
-                except (ValueError, VLLMValidationError) as e:
-                    return self.create_error_response(e)
+                derender_request = request.parse_context.to_chat_request()
             if request.stream:
                 # One parser per choice, built here so a bad parse_context
                 # fails fast.
-                try:
-                    processors = [
-                        self.online_derenderer.make_stream_processor(
-                            derender_request, history_tool_call_cnt
-                        )
-                        for _ in range(sampling_params.n)
-                    ]
-                except (ValueError, VLLMValidationError) as e:
-                    return self.create_error_response(e)
-        try:
-            msgspec.msgpack.encode(
-                (
-                    sampling_params,
-                    request.kv_transfer_params,
-                    request.ec_transfer_params,
-                )
+                processors = [
+                    self.online_derenderer.make_stream_processor(
+                        derender_request, history_tool_call_cnt
+                    )
+                    for _ in range(sampling_params.n)
+                ]
+        msgspec.msgpack.encode(
+            (
+                sampling_params,
+                request.kv_transfer_params,
+                request.ec_transfer_params,
             )
-        except (OverflowError, TypeError, ValueError) as e:
-            return self.create_error_response(e)
+        )
 
         try:
             engine_input = await self.build_engine_input(request, mm_reservations)
-        except PromptUpdateMismatchError:
+        except PromptUpdateMismatchError as exc:
             if not fragment:
                 raise
-            return self.create_error_response(
+            raise UnsupportedMediaFragmentError(
                 "The model could not expand the media fragment markers.",
-                err_type="MediaFragmentUnsupported",
-                status_code=HTTPStatus.NOT_IMPLEMENTED,
-            )
+            ) from exc
 
         if request.return_prompt_features:
             parser = self.renderer.get_mm_processor().info.data_parser
-            try:
-                prompt_features = extract_mm_features(
-                    engine_input,
-                    metadata_fields_for=parser.placeholder_metadata_fields,
-                    mm_payload="metadata",
-                    include_empty_metadata=True,
-                )
-            except ValueError as exc:
-                return self.create_error_response(exc)
+            prompt_features = extract_mm_features(
+                engine_input,
+                metadata_fields_for=parser.placeholder_metadata_fields,
+                mm_payload="metadata",
+                include_empty_metadata=True,
+            )
             if prompt_features is None or prompt_features.mm_metadata is None:
-                return self.create_error_response(
+                raise VLLMValidationError(
                     "No multimodal features were produced from content_parts."
                 )
             request._response_prompt_features = prompt_features
@@ -562,11 +533,11 @@ class ServingTokens(GenerateBaseServing):
                 override_max_tokens=self.override_max_tokens,
             )
             if sampling_params.min_tokens > sampling_params.max_tokens:
-                return self.create_error_response(
+                raise VLLMValidationError(
                     f"min_tokens must be less than or equal to "
                     f"max_tokens={sampling_params.max_tokens}, got "
                     f"{sampling_params.min_tokens}.",
-                    param="min_tokens",
+                    parameter="min_tokens",
                 )
 
         if self.force_no_detokenize:
@@ -749,7 +720,7 @@ class ServingTokens(GenerateBaseServing):
             if references:
                 tensor_refs = self._mm_tensor_refs
                 if tensor_refs is None:
-                    raise VLLMClientError(
+                    raise VLLMValidationError(
                         "kwargs_refs are disabled on this server. Start it "
                         "with --mm-tensor-refs-config to enable them."
                     )
@@ -859,7 +830,7 @@ class ServingTokens(GenerateBaseServing):
         model_name: str,
         request_metadata: RequestResponseMetadata,
         derender_request: ChatCompletionRequest | None = None,
-    ) -> ErrorResponse | GenerateResponse | RenderedGenerateResponse:
+    ) -> GenerateResponse | RenderedGenerateResponse:
         created_time = int(time.time())
         final_res: RequestOutput | None = None
         sampling_params: SamplingParams = request.sampling_params
@@ -872,7 +843,7 @@ class ServingTokens(GenerateBaseServing):
             async for res in result_generator:
                 final_res = res
         except asyncio.CancelledError:
-            return self.create_error_response("Client disconnected")
+            raise VLLMValidationError("Client disconnected") from None
 
         assert final_res is not None
 
@@ -953,18 +924,15 @@ class ServingTokens(GenerateBaseServing):
                 if request.parse_context is not None
                 else 0
             )
-            try:
-                (
-                    parsed,
-                    completion_tokens_details,
-                ) = await self.online_derenderer.derender_text_choices(
-                    final_res.outputs,
-                    derender_request,
-                    history_tool_call_cnt,
-                    final_res.prompt_token_ids,
-                )
-            except (ValueError, VLLMValidationError) as e:
-                return self.create_error_response(e)
+            (
+                parsed,
+                completion_tokens_details,
+            ) = await self.online_derenderer.derender_text_choices(
+                final_res.outputs,
+                derender_request,
+                history_tool_call_cnt,
+                final_res.prompt_token_ids,
+            )
             # Like coupled chat, hide per-token metadata when a parser hides
             # the reasoning: logprobs, token IDs or sampling masks would leak it.
             hide_metadata = (
@@ -1313,9 +1281,7 @@ class ServingTokens(GenerateBaseServing):
             request_metadata.final_usage_info = final_usage_info
 
         except GenerationError as e:
-            yield (
-                f"data: {self._convert_generation_error_to_streaming_response(e)}\n\n"
-            )
+            yield f"data: {streaming_error_json(e)}\n\n"
         except Exception as e:
             logger.exception("Error in token generation stream.")
             # Stop the engine decoding for a stream nobody reads without
@@ -1325,8 +1291,7 @@ class ServingTokens(GenerateBaseServing):
             )
             _background_tasks.add(task)
             task.add_done_callback(_background_tasks.discard)
-            data = self.create_streaming_error_response(e)
-            yield f"data: {data}\n\n"
+            yield f"data: {streaming_error_json(e)}\n\n"
         yield "data: [DONE]\n\n"
 
     @staticmethod

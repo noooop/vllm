@@ -163,7 +163,7 @@ async def test_responses_render_rejects_previous_response_id_over_http(client):
 
     assert response.status_code == 400
     error = response.json()["error"]
-    assert error["type"] == "invalid_request_error"
+    assert error["type"] == "BadRequestError"
     assert error["param"] == "previous_response_id"
 
 

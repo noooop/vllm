@@ -13,7 +13,7 @@ from vllm.entrypoints.openai.completion.protocol import (
     CompletionStreamResponse,
 )
 from vllm.entrypoints.openai.completion.serving import OpenAIServingCompletion
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.engine.protocol import ErrorBody
 from vllm.entrypoints.serve.utils.api_utils import (
     json_or_sse_responses,
     load_aware_call,
@@ -38,9 +38,9 @@ def completion(request: Request) -> OpenAIServingCompletion | None:
         CompletionResponse,
         CompletionStreamResponse,
         {
-            HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-            HTTPStatus.NOT_FOUND.value: {"model": ErrorResponse},
-            HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
+            HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+            HTTPStatus.NOT_FOUND.value: {"model": ErrorBody},
+            HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
         },
     ),
 )
@@ -56,11 +56,7 @@ async def create_completion(request: CompletionRequest, raw_request: Request):
 
     generator = await handler.create_completion(request, raw_request)
 
-    if isinstance(generator, ErrorResponse):
-        return JSONResponse(
-            content=generator.model_dump(), status_code=generator.error.code
-        )
-    elif isinstance(generator, CompletionResponse):
+    if isinstance(generator, CompletionResponse):
         return JSONResponse(
             content=generator.model_dump(),
             headers=metrics_header(metrics_header_format),

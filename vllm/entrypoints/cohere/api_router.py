@@ -39,10 +39,8 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 import vllm.envs as envs
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
-from vllm.entrypoints.serve.exception_handling.error_response import (
-    create_error_response,
-)
+from vllm.entrypoints.serve.engine.protocol import ErrorInfo
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
 from vllm.entrypoints.serve.exception_handling.utils import sanitize_message
 from vllm.entrypoints.serve.utils.api_utils import (
     load_aware_call,
@@ -100,13 +98,12 @@ if _SDK_AVAILABLE:
         return raw_request.headers.get("X-Request-Id")
 
     def _error_response(
-        error: ErrorResponse,
+        info: ErrorInfo,
         raw_request: Request | None,
         *,
         fallback_status: int = HTTPStatus.BAD_REQUEST,
     ) -> JSONResponse:
         """Translate vLLM's internal error envelope into Cohere's shape."""
-        info = error.error
         status = info.code or fallback_status
         return JSONResponse(
             status_code=status,
@@ -143,11 +140,9 @@ if _SDK_AVAILABLE:
             result = await handler.create_chat_v2(request, raw_request)
         except Exception as e:
             logger.exception("Error in /cohere/v2/chat: %s", e)
-            return _error_response(create_error_response(e), raw_request)
+            return _error_response(error_info(e), raw_request)
 
         match result:
-            case ErrorResponse():
-                return _error_response(result, raw_request)
             case CohereChatV2Response():
                 return JSONResponse(content=result.model_dump(exclude_none=True))
             case _:
@@ -198,10 +193,7 @@ if _SDK_AVAILABLE:
             )
         except Exception as e:
             logger.exception("Error in /cohere/v2/chat/render: %s", e)
-            return _error_response(create_error_response(e), raw_request)
-
-        if isinstance(result, ErrorResponse):
-            return _error_response(result, raw_request)
+            return _error_response(error_info(e), raw_request)
 
         if (kwargs := result.reasoning_parser_kwargs) is not None:
             kwargs.chat_template_kwargs = handler._engine_chat_template_kwargs(
@@ -218,7 +210,7 @@ if _SDK_AVAILABLE:
         `validation_exception_handler` for pydantic body errors,
         `http_exception_handler`, engine error handlers) fire *before*
         the handler runs and produce vLLM's internal
-        `ErrorResponse` shape (`{"error": {"message": ...}}`). That
+        error shape (`{"error": {"message": ...}}`). That
         shape doesn't match the `CohereError` schema advertised on the
         route's OpenAPI `responses`, so clients (and schema-conformance
         tests like `test_openai_schema.py`) would see a mismatch on
@@ -253,7 +245,7 @@ if _SDK_AVAILABLE:
             )
 
     def _translate_vllm_error_body(raw: bytes, request: Request) -> JSONResponse | None:
-        """Translate a vLLM `ErrorResponse` body to a `CohereError` body.
+        """Translate a vLLM error body to a `CohereError` body.
 
         Returns `None` if `raw` does not match the vLLM error envelope
         (which signals the middleware to pass the body through unchanged).
@@ -269,7 +261,7 @@ if _SDK_AVAILABLE:
         ):
             return None
         try:
-            err = ErrorResponse.model_validate(data)
+            err = ErrorInfo.model_validate(data["error"])
         except Exception:  # noqa: BLE001 - malformed envelope; pass through
             return None
         return _error_response(err, request)

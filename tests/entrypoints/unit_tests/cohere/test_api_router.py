@@ -40,7 +40,6 @@ from vllm.entrypoints.scale_out.token_in_token_out.protocol import (
     GenerateRequest,
     ReasoningParserKwargs,
 )
-from vllm.entrypoints.serve.engine.protocol import ErrorInfo, ErrorResponse
 from vllm.entrypoints.serve.exception_handling.handlers.http import (
     http_exception_handler,
 )
@@ -50,7 +49,7 @@ from vllm.entrypoints.serve.exception_handling.handlers.validation import (
 from vllm.entrypoints.serve.exception_handling.handlers.vllm_error import (
     vllm_error_handler,
 )
-from vllm.exceptions import VLLMError, VLLMValidationError
+from vllm.exceptions import VLLMError, VLLMNotFoundError, VLLMValidationError
 from vllm.sampling_params import SamplingParams
 
 
@@ -77,7 +76,6 @@ class _Handler:
 
     * a `CohereChatV2Response` (non-streaming JSON path);
     * an async generator yielding SSE frames (streaming path);
-    * an `ErrorResponse` (error envelope path); or
     * an exception (router-level error path).
     """
 
@@ -115,7 +113,7 @@ class _RenderHandler:
 
     Records the `ChatCompletionRequest` it was handed so tests can
     assert on the conversion, and returns `self.result` - either a
-    `GenerateRequest`, an `ErrorResponse`, or an exception
+    `GenerateRequest` or an exception
     to raise.
     """
 
@@ -164,7 +162,7 @@ def _build_app_with_vllm_handlers(handler: _Handler | None) -> FastAPI:
     """Build a FastAPI app that mirrors the real vLLM setup by installing
     validation, HTTP, and vLLM exception handlers. The
     `CohereErrorEnvelopeMiddleware` registered by `attach_router`
-    is expected to translate any resulting vLLM `ErrorResponse` body
+    is expected to translate any resulting vLLM `ErrorBody` body
     into the `CohereError` wire shape.
     """
     app = FastAPI()
@@ -351,13 +349,7 @@ class TestEndpoint:
         assert body.rstrip().endswith("[DONE]")
 
     def test_error_response_translated_to_cohere_envelope(self):
-        err = ErrorResponse(
-            error=ErrorInfo(
-                message="bad request",
-                type="bad_request",
-                code=400,
-            )
-        )
+        err = ValueError("bad request")
         app = _build_app(handler=_Handler(err))
         with TestClient(app) as client:
             r = client.post("/cohere/v2/chat", json=_minimal_request_body())
@@ -530,9 +522,7 @@ class TestRenderEndpoint:
         assert "does not support" in r.json()["message"]
 
     def test_error_response_translated_to_cohere_envelope(self):
-        err = ErrorResponse(
-            error=ErrorInfo(message="unknown model", type="NotFound", code=404)
-        )
+        err = VLLMNotFoundError("unknown model")
         app = _build_render_app(_RenderChatHandler(), _RenderHandler(err))
         with TestClient(app) as client:
             r = client.post("/cohere/v2/chat/render", json=_minimal_request_body())
@@ -581,7 +571,7 @@ class TestRenderEndpoint:
 
 class TestCohereErrorEnvelope:
     """When the app installs vLLM's global exception handlers, validation
-    and HTTP errors escape as `ErrorResponse` bodies before the route
+    and HTTP errors escape as `ErrorBody` bodies before the route
     handler runs. The middleware installed by `attach_router` must
     normalise those bodies to the `CohereError` shape declared on the
     endpoint's OpenAPI `responses` map so schema-conformance tests
@@ -623,7 +613,7 @@ class TestCohereErrorEnvelope:
     def test_http_error_body_is_cohere_shaped(self):
         # A raised ``HTTPException`` from anywhere in the request cycle
         # is routed through ``http_exception_handler`` (producing the
-        # ``ErrorResponse`` shape) and must be translated.
+        # ``ErrorBody`` shape) and must be translated.
         app = _build_app_with_vllm_handlers(handler=None)
 
         @app.get("/cohere/v2/boom")
@@ -647,7 +637,7 @@ class TestCohereErrorEnvelope:
             r = client.get("/v1/other")
         assert r.status_code == HTTPStatus.BAD_REQUEST
         body = r.json()
-        # Non-cohere paths keep the vLLM ``ErrorResponse`` shape.
+        # Non-cohere paths keep the vLLM ``ErrorBody`` shape.
         assert "error" in body
         assert body["error"]["message"] == "nope"
 
@@ -671,12 +661,10 @@ class TestCohereErrorEnvelope:
         assert r.text.rstrip().endswith("[DONE]")
 
     def test_already_cohere_shaped_body_passes_through(self):
-        # When the handler returns an ``ErrorResponse`` the route
+        # When the handler raises the route
         # itself translates it to ``CohereError``; the middleware sees
         # the ``CohereError`` shape and must leave it alone.
-        err = ErrorResponse(
-            error=ErrorInfo(message="already cohere", type="Bad Request", code=400)
-        )
+        err = ValueError("already cohere")
         app = _build_app_with_vllm_handlers(handler=_Handler(err))
         with TestClient(app) as client:
             r = client.post("/cohere/v2/chat", json=_minimal_request_body())

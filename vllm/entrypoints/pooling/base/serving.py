@@ -4,7 +4,7 @@ import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Sequence
 from concurrent.futures import Executor
-from http import HTTPStatus
+from contextlib import suppress
 from typing import ClassVar
 
 import torch
@@ -18,8 +18,7 @@ from vllm.entrypoints.openai.models.serving import OpenAIServingModels
 from vllm.entrypoints.serve.engine.serving import BaseServing
 from vllm.entrypoints.serve.engine.types import AnyRequest
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
-from vllm.exceptions import GenerationError
-from vllm.lora.request import LoRARequest
+from vllm.exceptions import GenerationError, VLLMNotFoundError
 from vllm.renderers.base import BaseRenderer
 from vllm.renderers.chat_utils import ChatTemplateConfig
 from vllm.renderers.chat_utils.item_tracker import (
@@ -28,7 +27,6 @@ from vllm.renderers.chat_utils.item_tracker import (
 )
 from vllm.utils.async_utils import make_async, merge_async_iterators
 
-from ...serve.engine.protocol import ErrorResponse
 from ..pooling.protocol import IOProcessorRequest
 from ..types import AnyPoolingRequest, AnyRenderParam, PoolingServeContext
 from .io_processor import PoolingIOProcessor
@@ -264,24 +262,14 @@ class PoolingBaseServing(ABC, BaseServing):
     async def _check_model(
         self,
         request: AnyRequest | AnyPoolingRequest,
-    ) -> ErrorResponse | None:
+    ) -> None:
         if self._is_model_supported(request.model):
             return None
         if request.model in self.models.lora_requests:
             return None
-        if (
-            envs.VLLM_ALLOW_RUNTIME_LORA_UPDATING
-            and request.model
-            and (load_result := await self.models.resolve_lora(request.model))
-        ):
-            if isinstance(load_result, LoRARequest):
-                return None
-            if (
-                isinstance(load_result, ErrorResponse)
-                and load_result.error.code == HTTPStatus.BAD_REQUEST.value
-            ):
-                raise ValueError(load_result.error.message)
-        return None
+        if envs.VLLM_ALLOW_RUNTIME_LORA_UPDATING and request.model:
+            with suppress(VLLMNotFoundError):
+                await self.models.resolve_lora(request.model)
 
 
 class PoolingServing(PoolingBaseServing, ABC):

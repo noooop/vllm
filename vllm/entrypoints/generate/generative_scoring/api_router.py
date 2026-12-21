@@ -7,10 +7,9 @@ from fastapi.responses import JSONResponse
 
 from vllm.entrypoints.generate.generative_scoring.serving import (
     GenerativeScoringRequest,
-    GenerativeScoringResponse,
     ServingGenerativeScoring,
 )
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.engine.protocol import ErrorBody
 from vllm.entrypoints.serve.utils.api_utils import (
     load_aware_call,
     validate_json_request,
@@ -28,9 +27,9 @@ def generative_scoring(request: Request) -> ServingGenerativeScoring | None:
     "/generative_scoring",
     dependencies=[Depends(validate_json_request)],
     responses={
-        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-        HTTPStatus.NOT_FOUND.value: {"model": ErrorResponse},
-        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
+        HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+        HTTPStatus.NOT_FOUND.value: {"model": ErrorBody},
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
     },
 )
 @with_cancellation
@@ -45,13 +44,7 @@ async def create_generative_scoring(
         )
 
     result = await handler.create_generative_scoring(request, raw_request)
-
-    if isinstance(result, ErrorResponse):
-        return JSONResponse(content=result.model_dump(), status_code=result.error.code)
-    elif isinstance(result, GenerativeScoringResponse):
-        return JSONResponse(content=result.model_dump())
-
-    raise ValueError(f"Unexpected response type: {type(result)}")
+    return JSONResponse(content=result.model_dump())
 
 
 def register_generative_scoring_api_router(app: FastAPI):

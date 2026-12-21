@@ -9,7 +9,7 @@ from vllm.exceptions import GenerationError, VLLMError
 from vllm.logger import init_logger
 from vllm.v1.engine.exceptions import EngineDeadError, EngineGenerateError
 
-from ..error_response import create_error_response
+from ..error_response import error_info
 from .exception import exception_handler
 
 logger = init_logger(__name__)
@@ -63,8 +63,8 @@ async def engine_error_handler(
         engine=req.app.state.engine_client,
         keep_alive_on_engine_death=req.app.state.keep_alive_on_engine_death,
     )
-    err = create_error_response(exc)
-    return JSONResponse(err.model_dump(), status_code=err.error.code)
+    err = error_info(exc)
+    return JSONResponse({"error": err.model_dump()}, status_code=err.code)
 
 
 async def generation_error_handler(req: Request, exc: GenerationError):
@@ -74,5 +74,5 @@ async def generation_error_handler(req: Request, exc: GenerationError):
     that should be returned to the client without polluting server logs with
     stack traces.
     """
-    err = create_error_response(exc)
-    return JSONResponse(err.model_dump(), status_code=err.error.code)
+    err = error_info(exc)
+    return JSONResponse({"error": err.model_dump()}, status_code=err.code)

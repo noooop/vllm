@@ -54,9 +54,6 @@ from vllm.entrypoints.openai.chat_completion.protocol import (
     ChatMessage,
 )
 from vllm.entrypoints.serve.engine.protocol import PromptTokenUsageInfo, UsageInfo
-from vllm.entrypoints.serve.exception_handling.error_response import (
-    create_error_response,
-)
 from vllm.entrypoints.serve.exception_handling.handlers.validation import (
     validation_exception_handler,
 )
@@ -1118,19 +1115,20 @@ async def test_stream_error_preserves_message_and_closes_block(block_type):
                     tool_calls=[_tc(id="call_1", name="search", args='{"q":')]
                 )
             yield _make_stream_chunk(delta=delta)
-        yield create_error_response(ValueError("backend failed"))
+        raise ValueError("backend failed at /tmp/private/model.py")
 
     converter = _make_stream_converter()
     events = _parse_sse_events(
         [event async for event in converter.message_stream_converter(source())]
     )
-    # The ErrorResponse produced by create_error_response(ValueError) carries
-    # HTTP 400, and the SSE path reuses the non-streaming status->type mapping.
     assert events[-1] == (
         "error",
         {
             "type": "error",
-            "error": {"type": "invalid_request_error", "message": "backend failed"},
+            "error": {
+                "type": "invalid_request_error",
+                "message": "backend failed at <path>",
+            },
         },
     )
     assert not any(event_type == "message_stop" for event_type, _ in events)

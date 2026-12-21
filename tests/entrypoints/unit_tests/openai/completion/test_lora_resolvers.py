@@ -13,7 +13,8 @@ from vllm.entrypoints.openai.completion.protocol import CompletionRequest
 from vllm.entrypoints.openai.completion.serving import OpenAIServingCompletion
 from vllm.entrypoints.openai.models.protocol import BaseModelPath
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
+from vllm.exceptions import VLLMNotFoundError, VLLMValidationError
 from vllm.lora.request import LoRARequest
 from vllm.lora.resolver import LoRAResolver, LoRAResolverRegistry
 from vllm.renderers.hf import HfRenderer
@@ -198,14 +199,16 @@ async def test_serving_completion_resolver_not_found(mock_serving_setup, monkeyp
         prompt="what is 1+1?",
     )
 
-    response = await serving_completion.create_completion(req)
+    with pytest.raises(VLLMNotFoundError) as exc:
+        await serving_completion.create_completion(req)
 
     mock_engine.add_lora.assert_not_awaited()
     mock_engine.generate.assert_not_called()
 
-    assert isinstance(response, ErrorResponse)
-    assert response.error.code == HTTPStatus.NOT_FOUND.value
-    assert non_existent_model in response.error.message
+    response = error_info(exc.value)
+    assert response.code == HTTPStatus.NOT_FOUND.value
+    assert response.param == "model"
+    assert non_existent_model in response.message
 
 
 @pytest.mark.asyncio
@@ -222,7 +225,8 @@ async def test_serving_completion_resolver_add_lora_fails(
         prompt="what is 1+1?",
     )
 
-    response = await serving_completion.create_completion(req)
+    with pytest.raises(VLLMValidationError) as exc:
+        await serving_completion.create_completion(req)
 
     # Assert add_lora was called before the failure
     mock_engine.add_lora.assert_awaited_once()
@@ -234,9 +238,9 @@ async def test_serving_completion_resolver_add_lora_fails(
     mock_engine.generate.assert_not_called()
 
     # Assert the correct error response
-    assert isinstance(response, ErrorResponse)
-    assert response.error.code == HTTPStatus.BAD_REQUEST.value
-    assert invalid_model in response.error.message
+    response = error_info(exc.value)
+    assert response.code == HTTPStatus.BAD_REQUEST.value
+    assert invalid_model in response.message
 
 
 @pytest.mark.asyncio

@@ -3,12 +3,11 @@
 import logging
 
 from fastapi import APIRouter, Depends, FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 
 from vllm import envs
 from vllm.entrypoints.openai.models.api_router import models
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 from vllm.entrypoints.serve.lora.protocol import (
     LoadLoRAAdapterRequest,
     UnloadLoRAAdapterRequest,
@@ -66,11 +65,6 @@ def _attach_router(app: FastAPI):
         serving engine."""
         handler: OpenAIServingModels = models(raw_request)
         response = await handler.load_lora_adapter(request)
-        if isinstance(response, ErrorResponse):
-            return JSONResponse(
-                content=response.model_dump(), status_code=response.error.code
-            )
-
         return Response(status_code=200, content=response)
 
     @sagemaker_standards.register_unload_adapter_handler(
@@ -88,11 +82,6 @@ def _attach_router(app: FastAPI):
         the serving engine."""
         handler: OpenAIServingModels = models(raw_request)
         response = await handler.unload_lora_adapter(request)
-        if isinstance(response, ErrorResponse):
-            return JSONResponse(
-                content=response.model_dump(), status_code=response.error.code
-            )
-
         return Response(status_code=200, content=response)
 
     # register the router

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-import json
 from collections.abc import Awaitable
-from http import HTTPStatus
 from typing import TypeVar
 
 from fastapi import Request
@@ -21,7 +19,6 @@ from vllm.entrypoints.openai.completion.protocol import CompletionRequest
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
 from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
 from vllm.entrypoints.scale_out.token_in_token_out.protocol import GenerateRequest
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 from vllm.entrypoints.serve.engine.serving import BaseServing
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
 from vllm.exceptions import GenerationError, VLLMValidationError
@@ -170,23 +167,6 @@ class GenerateBaseServing(BaseServing, BeamSearchOnlineMixin):
             raise self.engine_client.dead_error
         self.engine_client.check_admission(n)
 
-    def create_streaming_error_response(
-        self,
-        message: str | Exception,
-        err_type: str = "BadRequestError",
-        status_code: HTTPStatus = HTTPStatus.BAD_REQUEST,
-        param: str | None = None,
-    ) -> str:
-        json_str = json.dumps(
-            self.create_error_response(
-                message=message,
-                err_type=err_type,
-                status_code=status_code,
-                param=param,
-            ).model_dump()
-        )
-        return json_str
-
     def _raise_if_error(self, finish_reason: str | None, request_id: str) -> None:
         """Raise GenerationError if finish_reason indicates an error."""
         if finish_reason == "error":
@@ -195,12 +175,6 @@ class GenerateBaseServing(BaseServing, BeamSearchOnlineMixin):
                 request_id,
             )
             raise GenerationError("Internal server error")
-
-    def _convert_generation_error_to_streaming_response(
-        self, e: GenerationError
-    ) -> str:
-        """Convert GenerationError to streaming error response."""
-        return self.create_streaming_error_response(e)
 
     @staticmethod
     def _get_session_id_from_headers(raw_request: Request | None) -> str | None:
@@ -259,33 +233,27 @@ class GenerateBaseServing(BaseServing, BeamSearchOnlineMixin):
         request: ChatCompletionRequest | CompletionRequest | ResponsesRequest,
         raw_request: Request | None,
     ) -> _T:
-        """Wrap a `create_*` coroutine so that, if it raises or returns an
-        ErrorResponse (i.e. the request never reached the engine), the KV
-        connector is notified to free any pinned remote-prefill blocks."""
+        """Notify the KV connector to release pinned blocks on failure."""
         kv_transfer_params = self.has_kv_connector and request.kv_transfer_params
         if not kv_transfer_params or not kv_transfer_params.get("do_remote_prefill"):
             return await awaitable
 
-        notify = True
         try:
-            result = await awaitable
-            if not isinstance(result, ErrorResponse):
-                notify = False
-            return result
-        finally:
-            if notify:
-                try:
-                    await self.engine_client.notify_kv_transfer_request_rejected(
-                        request.request_id,
-                        kv_transfer_params,
-                        data_parallel_rank=self._get_data_parallel_rank(raw_request),
-                    )
-                except Exception:
-                    logger.warning(
-                        "Failed to notify KV connector about rejected request %s",
-                        request.request_id,
-                        exc_info=True,
-                    )
+            return await awaitable
+        except BaseException:
+            try:
+                await self.engine_client.notify_kv_transfer_request_rejected(
+                    request.request_id,
+                    kv_transfer_params,
+                    data_parallel_rank=self._get_data_parallel_rank(raw_request),
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to notify KV connector about rejected request %s",
+                    request.request_id,
+                    exc_info=True,
+                )
+            raise
 
     @staticmethod
     def _get_decoded_token(

@@ -28,7 +28,6 @@ from vllm.config.multimodal import MultiModalConfig
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
 from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
 from vllm.entrypoints.openai.responses.serving import OpenAIServingResponses
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 from vllm.inputs import tokens_input
 from vllm.renderers import BaseRenderer
 from vllm.renderers.online_renderer import OnlineRenderer
@@ -151,7 +150,7 @@ async def _capture_chat(
 ) -> CapturedRenderInputs:
     capture = RenderCapture(online_renderer, monkeypatch)
     result = await online_renderer.render_chat(request)
-    assert not isinstance(result, ErrorResponse), result
+    assert result is not None
     return capture.take()
 
 
@@ -162,7 +161,7 @@ async def _capture_responses(
 ) -> CapturedRenderInputs:
     capture = RenderCapture(serving.online_renderer, monkeypatch)
     result = await serving.online_renderer.render_responses(request)
-    assert not isinstance(result, ErrorResponse), result
+    assert result is not None
     return capture.take()
 
 

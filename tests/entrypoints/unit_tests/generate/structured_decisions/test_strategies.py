@@ -75,7 +75,7 @@ from vllm.entrypoints.openai.decisions.strategies import (
 )
 from vllm.entrypoints.openai.models.protocol import BaseModelPath
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
 from vllm.entrypoints.serve.exception_handling.register import (
     init_exception_handler,
 )
@@ -702,11 +702,12 @@ async def test_joint_schema_reads_every_question_at_once(joint_schema):
 @pytest.mark.asyncio
 async def test_joint_schema_rejects_instructions(joint_schema):
     serving, engine, _ = joint_schema
-    response = await serving.create_decision(
-        StructuredDecisionRequest(**JOINT_SCHEMA_REQUEST, instructions="Be strict.")
-    )
-    assert isinstance(response, ErrorResponse)
-    assert response.error.code == 400
+    with pytest.raises(StructuredDecisionError) as exc:
+        await serving.create_decision(
+            StructuredDecisionRequest(**JOINT_SCHEMA_REQUEST, instructions="Be strict.")
+        )
+    response = error_info(exc.value)
+    assert response.code == 400
     engine.encode.assert_not_called()
 
 
@@ -733,10 +734,11 @@ async def test_media_needs_a_model_that_takes_it(serving_and_engine):
     request = StructuredDecisionRequest(
         **JOINT_SCHEMA_REQUEST, images=["data:image/png;base64,AAAA"]
     )
-    response = await serving.create_decision(request)
-    assert isinstance(response, ErrorResponse)
-    assert response.error.code == 400
-    assert "does not take image inputs" in response.error.message
+    with pytest.raises(StructuredDecisionError) as exc:
+        await serving.create_decision(request)
+    response = error_info(exc.value)
+    assert response.code == 400
+    assert "does not take image inputs" in response.message
     engine.generate.assert_not_called()
 
 
@@ -862,15 +864,16 @@ async def test_joint_schema_video_audio_follows_model_modalities(
         assert rendered["mm_processor_kwargs"]["use_audio_in_video"] is False
 
     # Audio clips cannot be read with videos that have soundtracks.
-    response = await serving.create_decision(
-        StructuredDecisionRequest(
-            **JOINT_SCHEMA_REQUEST,
-            videos=["https://example.org/talking.mp4"],
-            audio=["https://example.org/clip.wav"],
+    with pytest.raises(StructuredDecisionError) as exc:
+        await serving.create_decision(
+            StructuredDecisionRequest(
+                **JOINT_SCHEMA_REQUEST,
+                videos=["https://example.org/talking.mp4"],
+                audio=["https://example.org/clip.wav"],
+            )
         )
-    )
-    assert isinstance(response, ErrorResponse)
-    assert response.error.code == 400
+    response = error_info(exc.value)
+    assert response.code == 400
 
 
 D3_TEMPERATURE = 2.0
@@ -998,7 +1001,7 @@ async def test_decisions_serving_unlabeled_choices_exceed_label_limit(d3):
             questions=[{"type": "choice", "instructions": "x", "choices": choices}],
         )
     )
-    assert not isinstance(response, ErrorResponse), response
+    assert response is not None
     text = tokenizer.decode(engine.encode.call_args.args[0]["prompt_token_ids"])
     # The decisions adapter names each option by its value's JSON text.
     assert '\nZ: "option 25": \nAA: "option 26": \n' in text
@@ -1012,11 +1015,12 @@ async def test_decisions_serving_unlabeled_choices_exceed_label_limit(d3):
 @pytest.mark.asyncio
 async def test_d3_rejects_instructions(d3):
     serving, engine, _ = d3
-    response = await serving.create_decision(
-        StructuredDecisionRequest(**D3_REQUEST, instructions="Be strict.")
-    )
-    assert isinstance(response, ErrorResponse)
-    assert response.error.code == 400
+    with pytest.raises(StructuredDecisionError) as exc:
+        await serving.create_decision(
+            StructuredDecisionRequest(**D3_REQUEST, instructions="Be strict.")
+        )
+    response = error_info(exc.value)
+    assert response.code == 400
     engine.encode.assert_not_called()
 
 
@@ -1534,8 +1538,10 @@ async def test_joint_read_answers_every_question_from_one_canvas(dgemma):
     assert again.extra_args == params.extra_args
 
     thinking = joint_request(joint=True, chat_template_kwargs={"enable_thinking": True})
-    response = await serving.create_decision(thinking)
-    assert isinstance(response, ErrorResponse) and response.error.code == 400
+    with pytest.raises(StructuredDecisionError) as exc:
+        await serving.create_decision(thinking)
+    response = error_info(exc.value)
+    assert response.code == 400
     assert engine.generate.call_count == 2
 
 
@@ -1688,9 +1694,11 @@ async def test_dgemma_reads_images(dgemma, monkeypatch, joint):
     assert parts[0]["image_pil"].size == (8, 8)
     assert (response.joint is not None) == joint
 
-    response = await serving.create_decision(joint_request(joint=joint, videos=[image]))
-    assert isinstance(response, ErrorResponse) and response.error.code == 400
-    assert "does not take video inputs" in response.error.message
+    with pytest.raises(StructuredDecisionError) as exc:
+        await serving.create_decision(joint_request(joint=joint, videos=[image]))
+    response = error_info(exc.value)
+    assert response.code == 400
+    assert "does not take video inputs" in response.message
 
 
 @pytest.mark.asyncio
@@ -2110,9 +2118,10 @@ async def test_knowline_refuses_unsupported_inputs(knowline_reader, extra, reaso
         questions={"q": {"type": "noul"}},
         **({"state": "short"} | extra),
     )
-    error = await serving(engine, knowline_reader).create_decision(request)
-    assert isinstance(error, ErrorResponse)
-    assert error.error.code == 400 and reason in error.error.message
+    with pytest.raises(StructuredDecisionError) as exc:
+        await serving(engine, knowline_reader).create_decision(request)
+    error = error_info(exc.value)
+    assert error.code == 400 and reason in error.message
 
 
 @pytest.mark.asyncio
@@ -2139,7 +2148,7 @@ async def test_knowline_trusted_request_template(
         },
     )
     response = await serving(engine, knowline_reader).create_decision(request)
-    assert not isinstance(response, ErrorResponse), response
+    assert response is not None
     prompt = engine.generate.call_args.args[0]
     text = knowline_tokenizer.decode(prompt["prompt_token_ids"])
     assert text.startswith("MARKER-42-EVAL")
@@ -2162,7 +2171,7 @@ async def test_knowline_request_logging_serializes_non_string_state(
     )
     with caplog.at_level(logging.DEBUG, logger=logger_name):
         response = await service.create_decision(request)
-    assert not isinstance(response, ErrorResponse), response
+    assert response is not None
     assert "Received request decision-r" in caplog.text
     assert "Request decision-r details: prompt:" in caplog.text
     assert "Billed twice" in caplog.text
@@ -2601,7 +2610,7 @@ async def test_nemotron_reads_the_checkpoint_prompt_on_both_apis(nemotron):
             model="Qwen/Qwen3-0.6B", input=state, questions=NEMOTRON_DECISIONS
         )
     )
-    assert not isinstance(answers, ErrorResponse)
+    assert answers is not None
     assert nemotron_reads(nemotron)[0] == [ids]
     team, urgent, tone = answers.answers
     assert team.choice == "shipping"
@@ -2621,7 +2630,7 @@ async def test_nemotron_decisions_predicate_first_reads_the_json_state(
     answers = await nemotron.decisions.create_decisions(
         DecisionRequest(model="Qwen/Qwen3-0.6B", input=state, questions=questions)
     )
-    assert not isinstance(answers, ErrorResponse)
+    assert answers is not None
     state_json = '"He said \\"my card was charged twice\\" (é)."'
     content = f'{{"state": {state_json}{NEMOTRON_STATE_END}, "question": '
     for ids in nemotron_reads(nemotron)[0]:
@@ -2847,12 +2856,13 @@ async def test_nemotron_limits_come_from_the_checkpoint_and_the_step_budget(nemo
     assert (limits.max_questions, limits.max_options, limits.labeled) == (3, 26, False)
 
     async def error(**request) -> str:
-        response = await nemotron.systemone.create_decision(
-            StructuredDecisionRequest(model="Qwen/Qwen3-0.6B", **request)
-        )
-        assert isinstance(response, ErrorResponse)
-        assert response.error.code == 400
-        return response.error.message
+        with pytest.raises(StructuredDecisionError) as exc:
+            await nemotron.systemone.create_decision(
+                StructuredDecisionRequest(model="Qwen/Qwen3-0.6B", **request)
+            )
+        response = error_info(exc.value)
+        assert response.code == 400
+        return response.message
 
     noul = {"type": "noul", "instructions": "ok?"}
     many = {str(i): None for i in range(27)}
@@ -2959,7 +2969,7 @@ async def test_nemotron_reads_each_question_alone_without_packed_reads(nemotron)
                 model="Qwen/Qwen3-0.6B", input=state, questions=NEMOTRON_DECISIONS
             )
         )
-        assert not isinstance(answers, ErrorResponse)
+        assert answers is not None
         assert nemotron_reads(nemotron)[0] == prompts
         assert answers.usage.input_tokens == sum(map(len, prompts))
 
@@ -3325,16 +3335,17 @@ async def test_nemotron_request_whose_prompt_repeats_the_state_end_token_is_refu
     prompts, _ = await nemotron_one_by_one(nemotron, "Paid once.", questions)
     assert len(prompts) == 2
     for request_questions in (questions, dict(list(questions.items())[:1])):
-        response = await nemotron.systemone.create_decision(
-            StructuredDecisionRequest(
-                model="Qwen/Qwen3-0.6B",
-                state="Charged twice.",
-                questions=request_questions,
+        with pytest.raises(StructuredDecisionError) as exc:
+            await nemotron.systemone.create_decision(
+                StructuredDecisionRequest(
+                    model="Qwen/Qwen3-0.6B",
+                    state="Charged twice.",
+                    questions=request_questions,
+                )
             )
-        )
-        assert isinstance(response, ErrorResponse)
-        assert response.error.code == 400
-        assert NEMOTRON_STATE_END_ONCE in response.error.message
+        response = error_info(exc.value)
+        assert response.code == 400
+        assert NEMOTRON_STATE_END_ONCE in response.message
     nemotron.engine.generate.assert_not_called()
 
 
@@ -3465,7 +3476,7 @@ async def test_nemotron_request_names_its_layout(nemotron, endpoint):
 
     async def decide(read_kwargs):
         response = await nemotron_request(nemotron, endpoint, read_kwargs)
-        assert not isinstance(response, ErrorResponse), response
+        assert response is not None
         return response, *nemotron_reads(nemotron)
 
     each, prompts, params = await decide(NEMOTRON_READ_EACH)
@@ -3529,9 +3540,11 @@ async def test_nemotron_request_names_its_layout(nemotron, endpoint):
 async def test_nemotron_refuses_read_kwargs_it_does_not_read(
     nemotron, endpoint, read_kwargs, message
 ):
-    response = await nemotron_request(nemotron, endpoint, read_kwargs)
-    assert isinstance(response, ErrorResponse) and response.error.code == 400
-    assert message in response.error.message
+    with pytest.raises(StructuredDecisionError) as exc:
+        await nemotron_request(nemotron, endpoint, read_kwargs)
+    response = error_info(exc.value)
+    assert response.code == 400
+    assert message in response.message
     assert not nemotron.engine.generate.called
 
 
@@ -3554,16 +3567,18 @@ async def test_nemotron_refuses_a_packed_read_the_server_does_not_run(
     nemotron.engine.vllm_config.model_config.dtype = dtype
     strategy = NemotronDecisionStrategy(nemotron.strategy.context)
     nemotron.systemone.strategy = nemotron.decisions.strategy = strategy
-    response = await nemotron_request(nemotron, endpoint, NEMOTRON_READ_PACKED)
-    assert isinstance(response, ErrorResponse) and response.error.code == 400
+    with pytest.raises(StructuredDecisionError) as exc:
+        await nemotron_request(nemotron, endpoint, NEMOTRON_READ_PACKED)
+    response = error_info(exc.value)
+    assert response.code == 400
     assert (
         f"read_kwargs: this server does not run packed reads: {strategy.cannot_pack}"
-        in response.error.message
+        in response.message
     )
-    assert reason in response.error.message
+    assert reason in response.message
     assert not nemotron.engine.generate.called
     for read_kwargs in (None, NEMOTRON_READ_EACH):
         response = await nemotron_request(nemotron, endpoint, read_kwargs)
-        assert not isinstance(response, ErrorResponse), response
+        assert response is not None
         _, params = nemotron_reads(nemotron)
         assert len(params) == 3 and all(p.extra_args is None for p in params)

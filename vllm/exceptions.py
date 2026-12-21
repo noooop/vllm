@@ -43,6 +43,7 @@ class VLLMValidationError(VLLMClientError):
         value: Any = None,
     ) -> None:
         super().__init__(message)
+        self.message = message
         self.parameter = parameter
         self.value = value
 
@@ -56,6 +57,14 @@ class VLLMValidationError(VLLMClientError):
         return f"{base} ({', '.join(extras)})" if extras else base
 
 
+class DisabledEndpointError(VLLMClientError):
+    """The requested endpoint is disabled by server configuration."""
+
+
+class UnsupportedMediaFragmentError(VLLMServerError):
+    """The server cannot encode the requested media fragment independently."""
+
+
 class PromptUpdateMismatchError(VLLMValidationError):
     """Raised when a multi-modal item has no matching placeholder in the prompt."""
 
@@ -63,7 +72,11 @@ class PromptUpdateMismatchError(VLLMValidationError):
 class VLLMNotFoundError(VLLMClientError):
     """vLLM-specific NotFoundError."""
 
-    pass
+    parameter: str | None = None
+
+    def __init__(self, message: str, *, parameter: str | None = None) -> None:
+        super().__init__(message)
+        self.parameter = parameter
 
 
 class ChatTemplateResolutionError(VLLMClientError):

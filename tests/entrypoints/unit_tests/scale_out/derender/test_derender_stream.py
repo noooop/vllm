@@ -47,7 +47,9 @@ from vllm.entrypoints.scale_out.token_in_token_out.protocol import (
     GenerateTokensStreamResponse,
     ParseContext,
 )
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse, UsageInfo
+from vllm.entrypoints.serve.engine.protocol import UsageInfo
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
+from vllm.exceptions import VLLMValidationError
 from vllm.parser import Parser
 from vllm.renderers import BaseRenderer
 from vllm.renderers.online_derenderer import (
@@ -2089,9 +2091,10 @@ class TestServingDerenderStreamErrorHandling:
             generate_chunk=_make_stream_chunk([1, 2]),
             stream_state=DerenderStreamState(),
         )
-        result = await serving.derender_completion_stream_response(request)
-        assert isinstance(result, ErrorResponse)
-        assert result.error.code == 400
+        with pytest.raises(VLLMValidationError) as exc:
+            await serving.derender_completion_stream_response(request)
+        result = error_info(exc.value)
+        assert result.code == 400
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("exc", [KeyError("bad byte"), IndexError("oob")])
@@ -2103,9 +2106,10 @@ class TestServingDerenderStreamErrorHandling:
             generate_chunk=_make_stream_chunk([1, 2]),
             stream_state=DerenderStreamState(),
         )
-        result = await serving.derender_chat_stream_response(request)
-        assert isinstance(result, ErrorResponse)
-        assert result.error.code == 400
+        with pytest.raises(VLLMValidationError) as exc:
+            await serving.derender_chat_stream_response(request)
+        result = error_info(exc.value)
+        assert result.code == 400
 
 
 class TestServingDerenderStreamValidation:
@@ -2137,10 +2141,11 @@ class TestServingDerenderStreamValidation:
             model=MODEL_NAME,
             generate_chunk=_make_stream_chunk([1, 2]),
         )
-        result = await serving.derender_chat_stream_response(request)
-        assert isinstance(result, ErrorResponse)
-        assert result.error.code == 400
-        assert "chat_request" in result.error.message
+        with pytest.raises(VLLMValidationError) as exc:
+            await serving.derender_chat_stream_response(request)
+        result = error_info(exc.value)
+        assert result.code == 400
+        assert "chat_request" in result.message
         serving.online_derenderer.derender_chat_stream.assert_not_called()
 
     @pytest.mark.asyncio
@@ -2152,7 +2157,7 @@ class TestServingDerenderStreamValidation:
             generate_chunk=_make_stream_chunk([1, 2]),
         )
         result = await serving.derender_chat_stream_response(request)
-        assert not isinstance(result, ErrorResponse)
+        assert result is not None
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("parser_configured", [False, True])
@@ -2167,10 +2172,11 @@ class TestServingDerenderStreamValidation:
             chat_request=_chat_request(stop=["three"]),
             prompt_token_ids=[1],
         )
-        result = await serving.derender_chat_stream_response(request)
-        assert isinstance(result, ErrorResponse)
-        assert result.error.code == 400
-        assert "output_mode=text" in result.error.message
+        with pytest.raises(VLLMValidationError) as exc:
+            await serving.derender_chat_stream_response(request)
+        result = error_info(exc.value)
+        assert result.code == 400
+        assert "output_mode=text" in result.message
         serving.online_derenderer.derender_chat_stream.assert_not_called()
 
     @pytest.mark.asyncio
@@ -2184,10 +2190,11 @@ class TestServingDerenderStreamValidation:
                 model=MODEL_NAME, prompt="hi", stop="three"
             ),
         )
-        result = await serving.derender_completion_stream_response(request)
-        assert isinstance(result, ErrorResponse)
-        assert result.error.code == 400
-        assert "output_mode=text" in result.error.message
+        with pytest.raises(VLLMValidationError) as exc:
+            await serving.derender_completion_stream_response(request)
+        result = error_info(exc.value)
+        assert result.code == 400
+        assert "output_mode=text" in result.message
         serving.online_derenderer.derender_completion_stream.assert_not_called()
 
     @pytest.mark.asyncio
@@ -2203,10 +2210,11 @@ class TestServingDerenderStreamValidation:
             generate_chunk=_make_stream_chunk([1, 2]),
             chat_request=_chat_request(),
         )
-        result = await serving.derender_chat_stream_response(request)
-        assert isinstance(result, ErrorResponse)
-        assert result.error.code == 400
-        assert "prompt_token_ids" in result.error.message
+        with pytest.raises(VLLMValidationError) as exc:
+            await serving.derender_chat_stream_response(request)
+        result = error_info(exc.value)
+        assert result.code == 400
+        assert "prompt_token_ids" in result.message
         serving.online_derenderer.derender_chat_stream.assert_not_called()
 
     @pytest.mark.asyncio
@@ -2220,7 +2228,7 @@ class TestServingDerenderStreamValidation:
             prompt_token_ids=[1, 2, 3],
         )
         result = await serving.derender_chat_stream_response(request)
-        assert not isinstance(result, ErrorResponse)
+        assert result is not None
 
     @pytest.mark.asyncio
     async def test_oversized_output_token_ids_rejected(self):
@@ -2233,10 +2241,11 @@ class TestServingDerenderStreamValidation:
                 output_token_ids=[1, 2], output_chunk_lens=[2]
             ),
         )
-        result = await serving.derender_chat_stream_response(request)
-        assert isinstance(result, ErrorResponse)
-        assert result.error.code == 400
-        assert "max_model_len" in result.error.message
+        with pytest.raises(VLLMValidationError) as exc:
+            await serving.derender_chat_stream_response(request)
+        result = error_info(exc.value)
+        assert result.code == 400
+        assert "max_model_len" in result.message
         serving.online_derenderer.derender_chat_stream.assert_not_called()
 
     @pytest.mark.asyncio
@@ -2253,10 +2262,11 @@ class TestServingDerenderStreamValidation:
             chat_request=_chat_request(),
             prompt_token_ids=[1, 2, 3, 4, 5],
         )
-        result = await serving.derender_chat_stream_response(request)
-        assert isinstance(result, ErrorResponse)
-        assert result.error.code == 400
-        assert "max_model_len" in result.error.message
+        with pytest.raises(VLLMValidationError) as exc:
+            await serving.derender_chat_stream_response(request)
+        result = error_info(exc.value)
+        assert result.code == 400
+        assert "max_model_len" in result.message
         serving.online_derenderer.derender_chat_stream.assert_not_called()
 
     @pytest.mark.asyncio
@@ -2275,8 +2285,9 @@ class TestServingDerenderStreamValidation:
         request = DerenderChatStreamRequest(
             stream=True, model=MODEL_NAME, generate_chunk=two_choices
         )
-        result = await serving.derender_chat_stream_response(request)
-        assert isinstance(result, ErrorResponse)
-        assert result.error.code == 400
-        assert "at most one choice" in result.error.message
+        with pytest.raises(VLLMValidationError) as exc:
+            await serving.derender_chat_stream_response(request)
+        result = error_info(exc.value)
+        assert result.code == 400
+        assert "at most one choice" in result.message
         serving.online_derenderer.derender_chat_stream.assert_not_called()

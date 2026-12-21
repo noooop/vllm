@@ -5,7 +5,6 @@ import asyncio
 import time
 from collections import Counter
 from collections.abc import AsyncGenerator
-from http import HTTPStatus
 
 from fastapi import Request
 
@@ -26,8 +25,9 @@ from vllm.entrypoints.openai.chat_completion.serving import (
     _make_completion_tokens_details,
     _make_prompt_tokens_details,
 )
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse, UsageInfo
+from vllm.entrypoints.serve.engine.protocol import UsageInfo
 from vllm.entrypoints.serve.utils.api_utils import get_max_tokens
+from vllm.exceptions import VLLMServerError, VLLMValidationError
 from vllm.inputs import EngineInput
 from vllm.logger import init_logger
 from vllm.outputs import RequestOutput
@@ -58,14 +58,11 @@ class OpenAIServingChatBatch(OpenAIServingChat):
     async def render_batch_chat_request(
         self,
         request: BatchChatCompletionRequest,
-    ) -> (
-        tuple[
-            list[ChatCompletionRequest],
-            list[list[ConversationMessage]],
-            list[EngineInput],
-        ]
-        | ErrorResponse
-    ):
+    ) -> tuple[
+        list[ChatCompletionRequest],
+        list[list[ConversationMessage]],
+        list[EngineInput],
+    ]:
         """Validate the model and preprocess a batched chat completion request.
 
         Performs engine-aware checks then delegates per-conversation
@@ -74,15 +71,11 @@ class OpenAIServingChatBatch(OpenAIServingChat):
 
         Returns:
             A tuple of (single_requests, all_conversations, engine_prompts) on
-            success — one entry per conversation — or an ErrorResponse on
-            failure. The renderer adjusts `single_requests` in place, so
-            sampling must read them rather than rebuilding from `request`.
+            success, one entry per conversation. The renderer adjusts
+            `single_requests` in place, so sampling must read them directly.
 
         """
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            logger.error("Error with model %s", error_check_ret)
-            return error_check_ret
+        await self._check_model(request)
 
         self._preflight()
 
@@ -90,12 +83,10 @@ class OpenAIServingChatBatch(OpenAIServingChat):
 
         if not renderer.use_harmony:
             # Common case: validate the chat template once for the whole batch.
-            error_check_ret = renderer.validate_chat_template(
+            renderer.validate_chat_template(
                 request_chat_template=request.chat_template,
                 chat_template_kwargs=request.chat_template_kwargs,
             )
-            if error_check_ret is not None:
-                return error_check_ret
 
         parser = renderer.parser
         tool_dicts: list[dict] | None = None
@@ -128,7 +119,7 @@ class OpenAIServingChatBatch(OpenAIServingChat):
         self,
         request: BatchChatCompletionRequest,
         raw_request: Request | None = None,
-    ) -> ChatCompletionResponse | ErrorResponse:
+    ) -> ChatCompletionResponse:
         """Batch Chat Completion endpoint (/v1/chat/completions/batch).
 
         Processes N conversations from a single request concurrently and
@@ -139,8 +130,6 @@ class OpenAIServingChatBatch(OpenAIServingChat):
         assert tokenizer is not None
         with use_media_request_budgets(MediaRequestBudgets()):
             render_result = await self.render_batch_chat_request(request)
-        if isinstance(render_result, ErrorResponse):
-            return render_result
         single_requests, all_conversations, engine_prompts = render_result
 
         request_id = (
@@ -234,7 +223,7 @@ class OpenAIServingChatBatch(OpenAIServingChat):
         tokenizer: TokenizerLike,
         request_metadata: RequestResponseMetadata,
         mm_token_counts: list[dict[str, int]] | None = None,
-    ) -> ErrorResponse | ChatCompletionResponse:
+    ) -> ChatCompletionResponse:
         """Handle batched (non-streaming) chat completions.
 
         Fans out N generators (one per conversation in the batch), collects
@@ -250,7 +239,7 @@ class OpenAIServingChatBatch(OpenAIServingChat):
             async for prompt_idx, res in merge_async_iterators(*generators):
                 final_results[prompt_idx] = res
         except asyncio.CancelledError:
-            return self.create_error_response("Client disconnected")
+            raise VLLMValidationError("Client disconnected") from None
 
         choices: list[ChatCompletionResponseChoice] = []
         total_prompt_tokens = 0
@@ -262,10 +251,8 @@ class OpenAIServingChatBatch(OpenAIServingChat):
         for prompt_idx in range(len(generators)):
             final_res = final_results.get(prompt_idx)
             if final_res is None:
-                return self.create_error_response(
+                raise VLLMServerError(
                     f"No output received from the engine for prompt {prompt_idx}.",
-                    err_type="InternalServerError",
-                    status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
                 )
 
             assert final_res.prompt_token_ids is not None

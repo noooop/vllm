@@ -6,11 +6,11 @@ import time
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
-from http import HTTPStatus
 from typing import Any, cast
 
 from fastapi import Request
 from openai.types.responses import (
+    ResponseErrorEvent,
     ResponseOutputItem,
     ResponseOutputItemDoneEvent,
     ResponseOutputMessage,
@@ -18,7 +18,6 @@ from openai.types.responses import (
     ResponseStatus,
 )
 from openai.types.responses.response_output_text import Logprob, LogprobTopLogprob
-from pydantic import TypeAdapter
 
 from vllm import envs
 from vllm.config.utils import replace
@@ -71,13 +70,13 @@ from vllm.entrypoints.openai.responses.utils import (
     response_item_status,
     reuse_streamed_item_ids,
 )
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
 from vllm.entrypoints.serve.utils.api_utils import get_max_tokens
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
 from vllm.entrypoints.serve.utils.tool_calls_utils import (
     maybe_filter_parallel_tool_calls,
 )
-from vllm.exceptions import GenerationError, VLLMValidationError
+from vllm.exceptions import GenerationError, VLLMNotFoundError, VLLMValidationError
 from vllm.inputs import EngineInput
 from vllm.logger import init_logger
 from vllm.logprobs import Logprob as SampleLogprob
@@ -211,7 +210,7 @@ class OpenAIServingResponses(GenerateBaseServing):
     def _validate_generator_input(
         self,
         engine_input: EngineInput,
-    ) -> ErrorResponse | None:
+    ) -> None:
         """Add validations to the input to the generator here."""
         prompt_len = self._extract_prompt_len(engine_input)
         max_model_len = self.model_config.max_model_len
@@ -222,40 +221,24 @@ class OpenAIServingResponses(GenerateBaseServing):
                 f"exceeds the max_model_len {max_model_len}. "
                 "Please reduce prompt."
             )
-            return self.create_error_response(
-                err_type="invalid_request_error",
-                message=error_message,
-                status_code=HTTPStatus.BAD_REQUEST,
-                param="input",
-            )
+            raise VLLMValidationError(error_message, parameter="input")
 
-        return None
-
-    def _validate_create_responses_input(
-        self, request: ResponsesRequest
-    ) -> ErrorResponse | None:
+    def _validate_create_responses_input(self, request: ResponsesRequest) -> None:
         if request.store and not self.enable_store and request.background:
-            return self.create_error_response(
-                err_type="invalid_request_error",
-                message=(
-                    "This vLLM engine does not support `store=True` and "
-                    "therefore does not support the background mode. To "
-                    "enable these features, set the environment variable "
-                    "`VLLM_ENABLE_RESPONSES_API_STORE=1` when launching "
-                    "the vLLM server."
-                ),
-                status_code=HTTPStatus.BAD_REQUEST,
-                param="background",
+            raise VLLMValidationError(
+                "This vLLM engine does not support `store=True` and "
+                "therefore does not support the background mode. To "
+                "enable these features, set the environment variable "
+                "`VLLM_ENABLE_RESPONSES_API_STORE=1` when launching "
+                "the vLLM server.",
+                parameter="background",
             )
         if request.previous_input_messages and request.previous_response_id:
-            return self.create_error_response(
-                err_type="invalid_request_error",
-                message="Only one of `previous_input_messages` and "
+            raise VLLMValidationError(
+                "Only one of `previous_input_messages` and "
                 "`previous_response_id` can be set.",
-                status_code=HTTPStatus.BAD_REQUEST,
-                param="previous_response_id",
+                parameter="previous_response_id",
             )
-        return None
 
     async def _render_resolved_response_inputs(
         self,
@@ -263,7 +246,7 @@ class OpenAIServingResponses(GenerateBaseServing):
         prev_response: ResponsesResponse | None,
         *,
         skip_mm_cache: bool = False,
-    ) -> ResponsesRenderResult | ErrorResponse:
+    ) -> ResponsesRenderResult:
         previous_messages: ResponsesPreviousMessages | None = None
         previous_response_outputs: list[ResponseOutputItem] | None = None
         if prev_response is not None:
@@ -288,36 +271,21 @@ class OpenAIServingResponses(GenerateBaseServing):
         self,
         request: ResponsesRequest,
         raw_request: Request | None = None,
-    ) -> (
-        AsyncGenerator[StreamingResponsesResponse, None]
-        | ResponsesResponse
-        | ErrorResponse
-    ):
+    ) -> AsyncGenerator[StreamingResponsesResponse, None] | ResponsesResponse:
         return await self._with_kv_transfer_rejection_cleanup(
             self._create_responses(request, raw_request), request, raw_request
         )
 
     async def _create_responses(
         self, request: ResponsesRequest, raw_request: Request | None = None
-    ) -> (
-        AsyncGenerator[StreamingResponsesResponse, None]
-        | ResponsesResponse
-        | ErrorResponse
-    ):
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            logger.error("Error with model %s", error_check_ret)
-            return error_check_ret
-        maybe_validation_error = self._validate_create_responses_input(request)
-        if maybe_validation_error is not None:
-            return maybe_validation_error
+    ) -> AsyncGenerator[StreamingResponsesResponse, None] | ResponsesResponse:
+        await self._check_model(request)
+        self._validate_create_responses_input(request)
 
-        maybe_template_error = self.online_renderer.validate_chat_template(
+        self.online_renderer.validate_chat_template(
             request_chat_template=None,
             chat_template_kwargs=request.chat_template_kwargs,
         )
-        if maybe_template_error is not None:
-            return maybe_template_error
 
         self._preflight()
 
@@ -336,7 +304,7 @@ class OpenAIServingResponses(GenerateBaseServing):
             async with self.response_store_lock:
                 prev_response = self.response_store.get(prev_response_id)
             if prev_response is None:
-                return self._make_not_found_error(prev_response_id)
+                raise self._make_not_found_error(prev_response_id)
         else:
             prev_response = None
 
@@ -347,8 +315,6 @@ class OpenAIServingResponses(GenerateBaseServing):
             request,
             prev_response,
         )
-        if isinstance(render_result, ErrorResponse):
-            return render_result
         messages = render_result.messages
         engine_inputs = [render_result.engine_input]
 
@@ -391,9 +357,7 @@ class OpenAIServingResponses(GenerateBaseServing):
         tokenizer = self.renderer.get_tokenizer()
 
         for engine_input in engine_inputs:
-            maybe_error = self._validate_generator_input(engine_input)
-            if maybe_error is not None:
-                return maybe_error
+            self._validate_generator_input(engine_input)
 
             default_max_tokens = get_max_tokens(
                 max_model_len,
@@ -526,6 +490,7 @@ class OpenAIServingResponses(GenerateBaseServing):
 
             # Run the request in the background.
             if request.stream:
+                self.event_store[request.request_id] = (deque(), asyncio.Event())
                 task = asyncio.create_task(
                     self._run_background_request_stream(
                         request,
@@ -557,9 +522,13 @@ class OpenAIServingResponses(GenerateBaseServing):
             # For cleanup.
             response_id = response.id
             self.background_tasks[response_id] = task
-            task.add_done_callback(
-                lambda _: self.background_tasks.pop(response_id, None)
-            )
+
+            def on_done(_: asyncio.Task) -> None:
+                self.background_tasks.pop(response_id, None)
+                if stream := self.event_store.get(response_id):
+                    stream[1].set()
+
+            task.add_done_callback(on_done)
 
             if request.stream:
                 return self.responses_background_stream_generator(request.request_id)
@@ -605,8 +574,6 @@ class OpenAIServingResponses(GenerateBaseServing):
             previous_response_outputs=None,
             tool_server=self.tool_server,
         )
-        if isinstance(render_result, ErrorResponse):
-            raise VLLMValidationError(render_result.error.message)
         return [render_result.engine_input]
 
     async def _generate_with_builtin_tools(
@@ -746,7 +713,7 @@ class OpenAIServingResponses(GenerateBaseServing):
         tokenizer: TokenizerLike,
         request_metadata: RequestResponseMetadata,
         created_time: int | None = None,
-    ) -> ErrorResponse | ResponsesResponse:
+    ) -> ResponsesResponse:
         if created_time is None:
             created_time = int(time.time())
 
@@ -756,7 +723,7 @@ class OpenAIServingResponses(GenerateBaseServing):
                 async for _ in result_generator:
                     pass
             except asyncio.CancelledError:
-                return self.create_error_response("Client disconnected")
+                raise VLLMValidationError("Client disconnected") from None
 
         # NOTE: Implementation of status is still WIP, but for now
         # we guarantee that if the status is not "completed", it is accurate.
@@ -1100,15 +1067,10 @@ class OpenAIServingResponses(GenerateBaseServing):
         *args,
         **kwargs,
     ):
-        event_deque: deque[StreamingResponsesResponse] = deque()
-        new_event_signal = asyncio.Event()
-        self.event_store[request.request_id] = (event_deque, new_event_signal)
+        event_deque, new_event_signal = self.event_store[request.request_id]
         generator = self.responses_stream_generator(request, *args, **kwargs)
-        try:
-            async for event in generator:
-                event_deque.append(event)
-                new_event_signal.set()  # Signal new event available
-        finally:
+        async for event in generator:
+            event_deque.append(event)
             new_event_signal.set()
 
     async def _run_background_request(
@@ -1117,29 +1079,23 @@ class OpenAIServingResponses(GenerateBaseServing):
         *args,
         **kwargs,
     ):
-        response = await self.responses_full_generator(request, *args, **kwargs)
+        try:
+            await self.responses_full_generator(request, *args, **kwargs)
+        except Exception:
+            logger.exception("Background response failed")
+            await self._mark_background_failed(request.request_id)
 
-        if isinstance(response, ErrorResponse):
-            # If the request has failed, update the status to "failed".
-            response_id = request.request_id
-            async with self.response_store_lock:
-                stored_response = self.response_store.get(response_id)
-                assert stored_response is not None
-                if stored_response.status not in ("completed", "cancelled"):
-                    stored_response.status = "failed"
+    async def _mark_background_failed(self, response_id: str) -> None:
+        async with self.response_store_lock:
+            response = self.response_store.get(response_id)
+            if response is not None and response.status in ("queued", "in_progress"):
+                response.status = "failed"
 
     async def responses_background_stream_generator(
         self,
         response_id: str,
         starting_after: int | None = None,
     ) -> AsyncGenerator[StreamingResponsesResponse, None]:
-        if response_id not in self.event_store:
-            raise VLLMValidationError(
-                f"Unknown response_id: {response_id}",
-                parameter="response_id",
-                value=response_id,
-            )
-
         event_deque, new_event_signal = self.event_store[response_id]
         start_index = 0 if starting_after is None else starting_after + 1
         current_index = start_index
@@ -1151,12 +1107,11 @@ class OpenAIServingResponses(GenerateBaseServing):
             while current_index < len(event_deque):
                 event = event_deque[current_index]
                 yield event
-                if getattr(event, "type", "unknown") in (
-                    "response.completed",
-                    "response.incomplete",
-                ):
-                    return
                 current_index += 1
+
+            # Cancellation can end the producer without a terminal event.
+            if response_id not in self.background_tasks:
+                return
 
             await new_event_signal.wait()
 
@@ -1165,18 +1120,20 @@ class OpenAIServingResponses(GenerateBaseServing):
         response_id: str,
         starting_after: int | None,
         stream: bool | None,
-    ) -> (
-        ErrorResponse
-        | ResponsesResponse
-        | AsyncGenerator[StreamingResponsesResponse, None]
-    ):
+    ) -> ResponsesResponse | AsyncGenerator[StreamingResponsesResponse, None]:
         async with self.response_store_lock:
             response = self.response_store.get(response_id)
 
         if response is None:
-            return self._make_not_found_error(response_id)
+            raise self._make_not_found_error(response_id)
 
         if stream:
+            if response_id not in self.event_store:
+                raise VLLMValidationError(
+                    f"Unknown response_id: {response_id}",
+                    parameter="response_id",
+                    value=response_id,
+                )
             return self.responses_background_stream_generator(
                 response_id,
                 starting_after,
@@ -1186,18 +1143,17 @@ class OpenAIServingResponses(GenerateBaseServing):
     async def cancel_responses(
         self,
         response_id: str,
-    ) -> ErrorResponse | ResponsesResponse:
+    ) -> ResponsesResponse:
         async with self.response_store_lock:
             response = self.response_store.get(response_id)
             if response is None:
-                return self._make_not_found_error(response_id)
+                raise self._make_not_found_error(response_id)
 
             prev_status = response.status
             if prev_status not in ("queued", "in_progress"):
-                return self.create_error_response(
-                    err_type="invalid_request_error",
-                    message="Cannot cancel a synchronous response.",
-                    param="response_id",
+                raise VLLMValidationError(
+                    "Cannot cancel a synchronous response.",
+                    parameter="response_id",
                 )
 
             # Update the status to "cancelled".
@@ -1212,12 +1168,10 @@ class OpenAIServingResponses(GenerateBaseServing):
                 logger.exception("Background task for %s was cancelled", response_id)
         return response
 
-    def _make_not_found_error(self, response_id: str) -> ErrorResponse:
-        return self.create_error_response(
-            err_type="invalid_request_error",
-            message=f"Response with id '{response_id}' not found.",
-            status_code=HTTPStatus.NOT_FOUND,
-            param="response_id",
+    def _make_not_found_error(self, response_id: str) -> VLLMNotFoundError:
+        return VLLMNotFoundError(
+            f"Response with id '{response_id}' not found.",
+            parameter="response_id",
         )
 
     async def _process_simple_streaming_events(
@@ -1396,41 +1350,41 @@ class OpenAIServingResponses(GenerateBaseServing):
             sequence_number += 1
             return event
 
-        async with AsyncExitStack() as exit_stack:
-            if self.use_harmony:
-                # TODO: in streaming, we noticed this bug:
-                # https://github.com/vllm-project/vllm/issues/25697
-                await self._initialize_tool_sessions(request, context, exit_stack)
-                processor = self._process_harmony_streaming_events
-            else:
-                processor = self._process_simple_streaming_events
-            # TODO Hanchen make sampling params to include the structural tag
+        try:
+            async with AsyncExitStack() as exit_stack:
+                if self.use_harmony:
+                    # TODO: in streaming, we noticed this bug:
+                    # https://github.com/vllm-project/vllm/issues/25697
+                    await self._initialize_tool_sessions(request, context, exit_stack)
+                    processor = self._process_harmony_streaming_events
+                else:
+                    processor = self._process_simple_streaming_events
+                # TODO Hanchen make sampling params to include the structural tag
 
-            initial_response = ResponsesResponse.from_request(
-                request,
-                sampling_params,
-                model_name=model_name,
-                created_time=created_time,
-                output=[],
-                status="in_progress",
-                usage=None,
-            ).model_dump(mode="json", by_alias=True)
-            yield _increment_sequence_number_and_return(
-                ResponseCreatedEvent(
-                    type="response.created",
-                    sequence_number=-1,
-                    response=initial_response,
+                initial_response = ResponsesResponse.from_request(
+                    request,
+                    sampling_params,
+                    model_name=model_name,
+                    created_time=created_time,
+                    output=[],
+                    status="in_progress",
+                    usage=None,
+                ).model_dump(mode="json", by_alias=True)
+                yield _increment_sequence_number_and_return(
+                    ResponseCreatedEvent(
+                        type="response.created",
+                        sequence_number=-1,
+                        response=initial_response,
+                    )
                 )
-            )
-            yield _increment_sequence_number_and_return(
-                ResponseInProgressEvent(
-                    type="response.in_progress",
-                    sequence_number=-1,
-                    response=initial_response,
+                yield _increment_sequence_number_and_return(
+                    ResponseInProgressEvent(
+                        type="response.in_progress",
+                        sequence_number=-1,
+                        response=initial_response,
+                    )
                 )
-            )
 
-            try:
                 async for event_data in processor(
                     request,
                     sampling_params,
@@ -1443,43 +1397,47 @@ class OpenAIServingResponses(GenerateBaseServing):
                     _increment_sequence_number_and_return,
                 ):
                     yield event_data
-            except GenerationError as e:
-                error_json = self._convert_generation_error_to_streaming_response(e)
-                yield _increment_sequence_number_and_return(
-                    TypeAdapter(StreamingResponsesResponse).validate_json(error_json)
+
+                async def empty_async_generator():
+                    # A hack to trick Python to think this is a generator but
+                    # in fact it immediately returns.
+                    if False:
+                        yield
+
+                final_response = await self.responses_full_generator(
+                    request,
+                    sampling_params,
+                    empty_async_generator(),
+                    context,
+                    model_name,
+                    tokenizer,
+                    request_metadata,
+                    created_time=created_time,
                 )
-                return
-
-            async def empty_async_generator():
-                # A hack to trick Python to think this is a generator but
-                # in fact it immediately returns.
-                if False:
-                    yield
-
-            final_response = await self.responses_full_generator(
-                request,
-                sampling_params,
-                empty_async_generator(),
-                context,
-                model_name,
-                tokenizer,
-                request_metadata,
-                created_time=created_time,
+                terminal_event: StreamingResponsesResponse
+                if final_response.status == "incomplete":
+                    terminal_event = ResponseIncompleteEvent(
+                        type="response.incomplete",
+                        sequence_number=-1,
+                        response=final_response,
+                    )
+                else:
+                    terminal_event = ResponseCompletedEvent(
+                        type="response.completed",
+                        sequence_number=-1,
+                        response=final_response,
+                    )
+                yield _increment_sequence_number_and_return(terminal_event)
+        except Exception as exc:
+            if not isinstance(exc, GenerationError):
+                logger.exception("Error in Responses stream.")
+            if request.background:
+                await self._mark_background_failed(request.request_id)
+            info = error_info(exc)
+            yield ResponseErrorEvent(
+                type="error",
+                code=info.type,
+                message=info.message,
+                param=info.param,
+                sequence_number=sequence_number,
             )
-            terminal_event: StreamingResponsesResponse
-            if (
-                isinstance(final_response, ResponsesResponse)
-                and final_response.status == "incomplete"
-            ):
-                terminal_event = ResponseIncompleteEvent(
-                    type="response.incomplete",
-                    sequence_number=-1,
-                    response=final_response,
-                )
-            else:
-                terminal_event = ResponseCompletedEvent(
-                    type="response.completed",
-                    sequence_number=-1,
-                    response=final_response,
-                )
-            yield _increment_sequence_number_and_return(terminal_event)

@@ -15,7 +15,7 @@ from vllm.entrypoints.openai.chat_completion.protocol import (
     ChatCompletionStreamResponse,
 )
 from vllm.entrypoints.openai.chat_completion.serving import OpenAIServingChat
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
+from vllm.entrypoints.serve.engine.protocol import ErrorBody
 from vllm.entrypoints.serve.utils.api_utils import (
     json_or_sse_responses,
     load_aware_call,
@@ -44,10 +44,10 @@ def batch_chat(request: Request) -> OpenAIServingChatBatch | None:
         ChatCompletionResponse,
         ChatCompletionStreamResponse,
         {
-            HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-            HTTPStatus.NOT_FOUND.value: {"model": ErrorResponse},
-            HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
-            HTTPStatus.NOT_IMPLEMENTED.value: {"model": ErrorResponse},
+            HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+            HTTPStatus.NOT_FOUND.value: {"model": ErrorBody},
+            HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
+            HTTPStatus.NOT_IMPLEMENTED.value: {"model": ErrorBody},
         },
     ),
 )
@@ -63,12 +63,7 @@ async def create_chat_completion(request: ChatCompletionRequest, raw_request: Re
 
     generator = await handler.create_chat_completion(request, raw_request)
 
-    if isinstance(generator, ErrorResponse):
-        return JSONResponse(
-            content=generator.model_dump(), status_code=generator.error.code
-        )
-
-    elif isinstance(generator, ChatCompletionResponse):
+    if isinstance(generator, ChatCompletionResponse):
         return JSONResponse(
             content=generator.model_dump(),
             headers=metrics_header(metrics_header_format),
@@ -87,10 +82,10 @@ async def create_chat_completion(request: ChatCompletionRequest, raw_request: Re
     dependencies=[Depends(validate_json_request)],
     responses={
         HTTPStatus.OK.value: {},
-        HTTPStatus.BAD_REQUEST.value: {"model": ErrorResponse},
-        HTTPStatus.NOT_FOUND.value: {"model": ErrorResponse},
-        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorResponse},
-        HTTPStatus.NOT_IMPLEMENTED.value: {"model": ErrorResponse},
+        HTTPStatus.BAD_REQUEST.value: {"model": ErrorBody},
+        HTTPStatus.NOT_FOUND.value: {"model": ErrorBody},
+        HTTPStatus.INTERNAL_SERVER_ERROR.value: {"model": ErrorBody},
+        HTTPStatus.NOT_IMPLEMENTED.value: {"model": ErrorBody},
     },
 )
 @with_cancellation
@@ -103,9 +98,6 @@ async def create_batch_chat_completion(
         raise NotImplementedError("The model does not support Chat Completions API")
 
     result = await handler.create_batch_chat_completion(request, raw_request)
-
-    if isinstance(result, ErrorResponse):
-        return JSONResponse(content=result.model_dump(), status_code=result.error.code)
 
     return JSONResponse(content=result.model_dump())
 

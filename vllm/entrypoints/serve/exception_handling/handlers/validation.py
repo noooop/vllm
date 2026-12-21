@@ -1,18 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
-from http import HTTPStatus
 
 import regex as re
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from starlette.responses import JSONResponse
 
-from vllm.entrypoints.serve.engine.protocol import ErrorInfo, ErrorResponse
 from vllm.exceptions import VLLMValidationError
 from vllm.logger import init_logger
 
-from ..utils import sanitize_message
+from ..error_response import error_info
 
 logger = init_logger(__name__)
 
@@ -184,12 +182,5 @@ async def validation_exception_handler(req: Request, exc: RequestValidationError
     else:
         message = "Validation error"
 
-    err = ErrorResponse(
-        error=ErrorInfo(
-            message=sanitize_message(message),
-            type=HTTPStatus.BAD_REQUEST.phrase,
-            code=HTTPStatus.BAD_REQUEST,
-            param=param,
-        )
-    )
-    return JSONResponse(err.model_dump(), status_code=HTTPStatus.BAD_REQUEST)
+    err = error_info(VLLMValidationError(message, parameter=param))
+    return JSONResponse({"error": err.model_dump()}, status_code=err.code)

@@ -7,7 +7,6 @@ from fastapi import Request
 from vllm.engine.protocol import EngineClient
 from vllm.entrypoints.generate.base.protocol import RequestResponseMetadata
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
 from vllm.outputs import RequestOutput
 
@@ -47,12 +46,7 @@ class OpenAIServingTranslation(SpeechToTextBaseServing):
         audio_data: bytes,
         request: TranslationRequest,
         raw_request: Request | None = None,
-    ) -> (
-        TranslationResponse
-        | TranslationResponseVerbose
-        | AsyncGenerator[str, None]
-        | ErrorResponse
-    ):
+    ) -> TranslationResponse | TranslationResponseVerbose | AsyncGenerator[str, None]:
         """Translation API similar to OpenAI's API.
 
         See https://platform.openai.com/docs/api-reference/audio/createTranslation

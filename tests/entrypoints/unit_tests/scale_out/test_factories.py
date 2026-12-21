@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from vllm.entrypoints.launchers.api_server.routers import register_api_routers
 from vllm.entrypoints.scale_out.factories import register_scale_out_api_routers
 from vllm.entrypoints.scale_out.token_in_token_out.api_router import attach_router
+from vllm.entrypoints.serve.exception_handling.register import init_exception_handler
 from vllm.entrypoints.serve.middleware.authenticate import (
     GUARDED_PREFIX,
     AuthenticationMiddleware,
@@ -55,6 +56,8 @@ def registered_paths(
 @pytest.mark.parametrize("authorized", [False, True])
 def test_disabled_scale_out_routes_explain_opt_in_without_parsing(path, authorized):
     app = FastAPI()
+    app.state.args = Namespace(log_error_stack=False)
+    init_exception_handler(app)
     register_scale_out_api_routers(app, ("generate",))
     app.add_middleware(AuthenticationMiddleware, tokens=["secret"])
     headers = {"Authorization": "Bearer secret"} if authorized else {}

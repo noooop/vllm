@@ -186,8 +186,8 @@ _STREAM_ERROR_MESSAGE = "internal server error during generation"
 def _error_chunk(message: str = _STREAM_ERROR_MESSAGE) -> bytes:
     """The error envelope the server sends inside an HTTP 200 stream.
 
-    The stream generators dump an `ErrorResponse` through
-    `create_streaming_error_response`, so the event carries an `error`
+    The stream generators dump an `ErrorBody` through
+    `streaming_error_json`, so the event carries an `error`
     object and no `choices`. A dead engine, a failed tool parser and a
     generation error all arrive this way, so the message itself is arbitrary.
     """

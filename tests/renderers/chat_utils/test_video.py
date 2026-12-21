@@ -12,7 +12,7 @@ from tests.multimodal.utils import create_long_gop_video
 from vllm.config import ModelConfig
 from vllm.connections import MediaFetchDeadlineExceededError
 from vllm.entrypoints.serve.exception_handling.error_response import (
-    create_error_response,
+    error_info,
 )
 from vllm.exceptions import VLLMUnprocessableEntityError, VLLMValidationError
 from vllm.renderers.chat_utils import parse_chat_messages, parse_chat_messages_async
@@ -140,7 +140,7 @@ def test_parse_chat_messages_media_deadline_reports_url_field(
             mm_processor_kwargs={"load_audio_from_video": load_audio_from_video},
         )
 
-    error = create_error_response(exc_info.value).error
+    error = error_info(exc_info.value)
     assert error.code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert error.param == parameter
     assert "Media fetch exceeded its time limit" in error.message

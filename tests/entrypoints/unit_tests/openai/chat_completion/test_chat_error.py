@@ -18,7 +18,6 @@ from vllm.entrypoints.openai.chat_completion.serving import OpenAIServingChat
 from vllm.entrypoints.openai.models.protocol import BaseModelPath
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
 from vllm.entrypoints.scale_out.render.serving import ServingRender
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 from vllm.exceptions import GenerationError, VLLMValidationError
 from vllm.outputs import CompletionOutput, RequestOutput
 from vllm.renderers.hf import HfRenderer
@@ -250,7 +249,7 @@ async def test_renderer_only_chat_request_skips_mm_cache(
 
     result = await serving_render.render_chat_request(request)
 
-    assert not isinstance(result, ErrorResponse)
+    assert result is not None
     assert result.token_ids == [1, 2, 3]
     preprocess_chat = serving_render.online_renderer.preprocess_chat
     assert isinstance(preprocess_chat, AsyncMock)

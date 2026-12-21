@@ -2584,20 +2584,6 @@ class TestBuildPositionToSource:
         assert result[(0, 1)].id == "res_second"
 
 
-# ======================================================================
-# create_error_response
-# ======================================================================
-
-
-class TestCreateErrorResponse:
-    def test_envelope_uses_400(self):
-        serving = _serving()
-        err = serving.create_error_response("oops")
-        assert err.error.message == "oops"
-        assert err.error.code == 400
-        assert err.error.type == "bad_request"
-
-
 def test_watermarking_defaults_to_unspecified():
     assert _convert(_make_request()).watermarking is None
 

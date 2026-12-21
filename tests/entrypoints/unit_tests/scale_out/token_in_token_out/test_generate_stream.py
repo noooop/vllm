@@ -36,8 +36,8 @@ from vllm.entrypoints.scale_out.token_in_token_out.protocol import (
     PlaceholderRangeInfo,
 )
 from vllm.entrypoints.scale_out.token_in_token_out.serving import ServingTokens
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
-from vllm.exceptions import GenerationError
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
+from vllm.exceptions import GenerationError, VLLMValidationError
 from vllm.logprobs import Logprob
 from vllm.multimodal.inputs import (
     MultiModalBatchedField,
@@ -1489,11 +1489,12 @@ async def test_text_mode_rejected_without_tokenizer(no_tokenizer: str):
     engine.generate = MagicMock()
     serving = _build_serving_tokens(engine, **kwargs)
 
-    response = await serving.serve_tokens(_text_request())
+    with pytest.raises(VLLMValidationError) as exc:
+        await serving.serve_tokens(_text_request())
 
-    assert isinstance(response, ErrorResponse)
-    assert response.error.code == 400
-    assert "requires a tokenizer" in response.error.message
+    response = error_info(exc.value)
+    assert response.code == 400
+    assert "requires a tokenizer" in response.message
     engine.generate.assert_not_called()
 
 
@@ -1913,11 +1914,11 @@ async def test_stream_derender_invalid_request_fails_before_engine(
 ):
     engine = _mock_engine()
     serving = _derender_serving(engine, parser_cls=parser_cls)
+    with pytest.raises((ValueError, VLLMValidationError)) as exc:
+        await serving.serve_tokens(_derender_request(parse_context))
 
-    response = await serving.serve_tokens(_derender_request(parse_context))
-
-    assert isinstance(response, ErrorResponse)
-    assert response.error.code == 400
+    response = error_info(exc.value)
+    assert response.code == 400
     engine.generate.assert_not_called()
 
 
@@ -1928,10 +1929,11 @@ async def test_stream_derender_requires_parse_context_with_parser():
     request = _derender_request()
     request.parse_context = None
 
-    response = await serving.serve_tokens(request)
+    with pytest.raises(VLLMValidationError) as exc:
+        await serving.serve_tokens(request)
 
-    assert isinstance(response, ErrorResponse)
-    assert response.error.code == 400
+    response = error_info(exc.value)
+    assert response.code == 400
     engine.generate.assert_not_called()
 
 

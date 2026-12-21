@@ -3,14 +3,11 @@
 
 from asyncio import Lock
 from collections import defaultdict
-from http import HTTPStatus
 
 from vllm.config import ModelConfig
 from vllm.engine.protocol import EngineClient
 from vllm.entrypoints.openai.models.protocol import BaseModelPath, LoRAModulePath
-from vllm.entrypoints.serve import create_error_response
 from vllm.entrypoints.serve.engine.protocol import (
-    ErrorResponse,
     ModelCard,
     ModelList,
     ModelPermission,
@@ -19,7 +16,12 @@ from vllm.entrypoints.serve.lora.protocol import (
     LoadLoRAAdapterRequest,
     UnloadLoRAAdapterRequest,
 )
-from vllm.exceptions import LoRAAdapterNotFoundError
+from vllm.exceptions import (
+    LoRAAdapterNotFoundError,
+    VLLMNotFoundError,
+    VLLMServerError,
+    VLLMValidationError,
+)
 from vllm.logger import init_logger
 from vllm.lora.request import LoRARequest
 from vllm.lora.resolver import LoRAResolver, LoRAResolverRegistry
@@ -52,15 +54,12 @@ class OpenAIModelRegistry:
     def is_base_model(self, model_name: str) -> bool:
         return any(model.name == model_name for model in self.base_model_paths)
 
-    async def check_model(self, model_name: str | None) -> ErrorResponse | None:
-        """Return an ErrorResponse if model_name is not served, else None."""
+    async def check_model(self, model_name: str | None) -> None:
         if not model_name or self.is_base_model(model_name):
             return None
-        return create_error_response(
-            message=f"The model `{model_name}` does not exist.",
-            err_type="NotFoundError",
-            status_code=HTTPStatus.NOT_FOUND,
-            param="model",
+        raise VLLMNotFoundError(
+            f"The model `{model_name}` does not exist.",
+            parameter="model",
         )
 
     async def show_available_models(self) -> ModelList:
@@ -136,11 +135,9 @@ class OpenAIServingModels:
                 lora_name=lora.name,
                 is_3d_lora_weight=lora.is_3d_lora_weight,
             )
-            load_result = await self.load_lora_adapter(
+            await self.load_lora_adapter(
                 request=load_request, base_model_name=lora.base_model_name
             )
-            if isinstance(load_result, ErrorResponse):
-                raise ValueError(load_result.error.message)
 
     def is_base_model(self, model_name: str) -> bool:
         return self.registry.is_base_model(model_name)
@@ -170,14 +167,12 @@ class OpenAIServingModels:
 
     async def load_lora_adapter(
         self, request: LoadLoRAAdapterRequest, base_model_name: str | None = None
-    ) -> ErrorResponse | str:
+    ) -> str:
         lora_name = request.lora_name
 
         # Ensure atomicity based on the lora name
         async with self.lora_resolver_lock[lora_name]:
-            error_check_ret = await self._check_load_lora_adapter_request(request)
-            if error_check_ret is not None:
-                return error_check_ret
+            await self._check_load_lora_adapter_request(request)
 
             lora_path = request.lora_path
             lora_int_id = (
@@ -201,21 +196,12 @@ class OpenAIServingModels:
                 if not await self.engine_client.add_lora(lora_request):
                     raise RuntimeError(f"Failed to load LoRA adapter '{lora_name}'.")
             except Exception as e:
-                if str(
-                    LoRAAdapterNotFoundError(
-                        lora_request.lora_name, lora_request.lora_path
-                    )
-                ) in str(e):
-                    return create_error_response(
-                        LoRAAdapterNotFoundError(
-                            lora_request.lora_name, lora_request.lora_path
-                        )
-                    )
-                return create_error_response(
-                    message=str(e),
-                    err_type="InternalServerError",
-                    status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+                missing = LoRAAdapterNotFoundError(
+                    lora_request.lora_name, lora_request.lora_path
                 )
+                if str(missing) in str(e):
+                    raise missing from e
+                raise VLLMServerError(str(e)) from e
 
             previous = self.lora_requests.get(lora_name)
             if previous is not None and previous.lora_path == lora_path:
@@ -236,16 +222,12 @@ class OpenAIServingModels:
             )
             return f"Success: LoRA adapter '{lora_name}' added successfully."
 
-    async def unload_lora_adapter(
-        self, request: UnloadLoRAAdapterRequest
-    ) -> ErrorResponse | str:
+    async def unload_lora_adapter(self, request: UnloadLoRAAdapterRequest) -> str:
         lora_name = request.lora_name
 
         # Ensure atomicity based on the lora name
         async with self.lora_resolver_lock[lora_name]:
-            error_check_ret = await self._check_unload_lora_adapter_request(request)
-            if error_check_ret is not None:
-                return error_check_ret
+            await self._check_unload_lora_adapter_request(request)
 
             # Safe to delete now since we hold the lock
             del self.lora_requests[lora_name]
@@ -254,58 +236,52 @@ class OpenAIServingModels:
 
     async def _check_load_lora_adapter_request(
         self, request: LoadLoRAAdapterRequest
-    ) -> ErrorResponse | None:
+    ) -> None:
         # Check if both 'lora_name' and 'lora_path' are provided
         if not request.lora_name or not request.lora_path:
-            return create_error_response(
-                message="Both 'lora_name' and 'lora_path' must be provided.",
-                err_type="InvalidUserInput",
-                status_code=HTTPStatus.BAD_REQUEST,
+            raise VLLMValidationError(
+                "Both 'lora_name' and 'lora_path' must be provided.",
+                parameter="lora_name" if not request.lora_name else "lora_path",
             )
 
         if self.is_base_model(request.lora_name):
-            return create_error_response(
-                message=f"The lora adapter '{request.lora_name}' conflicts with a "
+            raise VLLMValidationError(
+                f"The lora adapter '{request.lora_name}' conflicts with a "
                 "served base model.",
-                err_type="InvalidUserInput",
-                status_code=HTTPStatus.BAD_REQUEST,
+                parameter="lora_name",
             )
 
         # If not loading inplace
         # Check if the lora adapter with the given name already exists
         if not request.load_inplace and request.lora_name in self.lora_requests:
-            return create_error_response(
-                message=f"The lora adapter '{request.lora_name}' has already been "
+            raise VLLMValidationError(
+                f"The lora adapter '{request.lora_name}' has already been "
                 "loaded. If you want to load the adapter in place, set 'load_inplace'"
                 " to True.",
-                err_type="InvalidUserInput",
-                status_code=HTTPStatus.BAD_REQUEST,
+                parameter="lora_name",
             )
 
         return None
 
     async def _check_unload_lora_adapter_request(
         self, request: UnloadLoRAAdapterRequest
-    ) -> ErrorResponse | None:
+    ) -> None:
         # Check if 'lora_name' is not provided return an error
         if not request.lora_name:
-            return create_error_response(
-                message="'lora_name' needs to be provided to unload a LoRA adapter.",
-                err_type="InvalidUserInput",
-                status_code=HTTPStatus.BAD_REQUEST,
+            raise VLLMValidationError(
+                "'lora_name' needs to be provided to unload a LoRA adapter.",
+                parameter="lora_name",
             )
 
         # Check if the lora adapter with the given name exists
         if request.lora_name not in self.lora_requests:
-            return create_error_response(
-                message=f"The lora adapter '{request.lora_name}' cannot be found.",
-                err_type="NotFoundError",
-                status_code=HTTPStatus.NOT_FOUND,
+            raise VLLMNotFoundError(
+                f"The lora adapter '{request.lora_name}' cannot be found.",
             )
 
         return None
 
-    async def resolve_lora(self, lora_name: str) -> LoRARequest | ErrorResponse:
+    async def resolve_lora(self, lora_name: str) -> LoRARequest:
         """Attempt to resolve a LoRA adapter using available resolvers.
 
         Args:
@@ -313,8 +289,10 @@ class OpenAIServingModels:
 
         Returns:
             LoRARequest if found and loaded successfully.
-            ErrorResponse (404) if no resolver finds the adapter.
-            ErrorResponse (400) if adapter(s) are found but none load.
+
+        Raises:
+            VLLMNotFoundError if no resolver finds the adapter.
+            VLLMValidationError if adapters are found but none load.
 
         """
         async with self.lora_resolver_lock[lora_name]:
@@ -358,17 +336,11 @@ class OpenAIServingModels:
 
             if found_adapter:
                 # An adapter was found, but all attempts to load it failed.
-                return create_error_response(
-                    message=(
-                        f"LoRA adapter '{lora_name}' was found but could not be loaded."
-                    ),
-                    err_type="BadRequestError",
-                    status_code=HTTPStatus.BAD_REQUEST,
+                raise VLLMValidationError(
+                    f"LoRA adapter '{lora_name}' was found but could not be loaded."
                 )
             else:
                 # No adapter was found
-                return create_error_response(
-                    message=f"LoRA adapter {lora_name} does not exist",
-                    err_type="NotFoundError",
-                    status_code=HTTPStatus.NOT_FOUND,
+                raise VLLMNotFoundError(
+                    f"LoRA adapter {lora_name} does not exist",
                 )

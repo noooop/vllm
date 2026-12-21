@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 from collections.abc import Mapping
-from http import HTTPStatus
 
 from fastapi import Request
 
@@ -12,8 +11,6 @@ from vllm.entrypoints.openai.models.serving import (
     OpenAIServingModels,
 )
 from vllm.entrypoints.pooling.types import AnyPoolingRequest
-from vllm.entrypoints.serve import create_error_response
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 from vllm.entrypoints.serve.engine.types import AnyRequest
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
 from vllm.exceptions import VLLMNotFoundError
@@ -49,56 +46,35 @@ class BaseServing:
     async def _check_model(
         self,
         request: AnyRequest | AnyPoolingRequest,
-    ) -> ErrorResponse | None:
+    ) -> None:
         if self.request_logger is not None:
             self.request_logger.log_request_body(request)
-
-        error_response = None
 
         if self._is_model_supported(request.model):
             return None
         if request.model in self.models.lora_requests:
             return None
-        if (
-            envs.VLLM_ALLOW_RUNTIME_LORA_UPDATING
-            and request.model
-            and (load_result := await self.models.resolve_lora(request.model))
-        ):
-            if isinstance(load_result, LoRARequest):
-                return None
-            if (
-                isinstance(load_result, ErrorResponse)
-                and load_result.error.code == HTTPStatus.BAD_REQUEST.value
-            ):
-                error_response = load_result
+        if envs.VLLM_ALLOW_RUNTIME_LORA_UPDATING and request.model:
+            try:
+                await self.models.resolve_lora(request.model)
+            except VLLMNotFoundError:
+                pass
+            else:
+                return
 
         model_name = request.model
         if model_name and len(model_name) > 256:
             model_name = model_name[:256] + "..."
         served_names = ", ".join(model.name for model in self.models.base_model_paths)
-        return error_response or self.create_error_response(
-            message=(
-                f"The model `{model_name}` does not exist. "
-                f"Valid aliases: {served_names}."
-            ),
-            err_type="NotFoundError",
-            status_code=HTTPStatus.NOT_FOUND,
-            param="model",
+        raise VLLMNotFoundError(
+            f"The model `{model_name}` does not exist. Valid aliases: {served_names}.",
+            parameter="model",
         )
 
     def _is_model_supported(self, model_name: str | None) -> bool:
         if not model_name or self.models.skip_model_name_validation:
             return True
         return self.models.is_base_model(model_name)
-
-    @staticmethod
-    def create_error_response(
-        message: str | Exception,
-        err_type: str = "BadRequestError",
-        status_code: HTTPStatus = HTTPStatus.BAD_REQUEST,
-        param: str | None = None,
-    ) -> ErrorResponse:
-        return create_error_response(message, err_type, status_code, param)
 
     def _extract_prompt_components(self, prompt: PromptType | EngineInput):
         return extract_prompt_components(self.model_config, prompt)

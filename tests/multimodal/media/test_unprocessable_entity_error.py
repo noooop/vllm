@@ -23,7 +23,7 @@ from vllm.connections import (
     MediaDownloadSizeExceededError,
     MediaRequestDownloadSizeExceededError,
 )
-from vllm.entrypoints.serve import create_error_response
+from vllm.entrypoints.serve.exception_handling.error_response import error_info
 from vllm.exceptions import VLLMClientError, VLLMUnprocessableEntityError
 from vllm.multimodal.media import MediaConnector
 
@@ -240,7 +240,7 @@ class TestMediaConnectorErrorHandling:
             assert "VLLM_MAX_MEDIA_REQUEST_DOWNLOAD_SIZE_MB=256" in str(exc_info.value)
 
 
-class TestErrorResponse:
+class TestErrorBody:
     """Tests for error response creation."""
 
     def test_unprocessable_entity_returns_422(self):
@@ -250,15 +250,15 @@ class TestErrorResponse:
             value="https://example.com/image.jpg",
         )
 
-        response = create_error_response(exc)
+        response = error_info(exc)
 
-        assert response.error.code == HTTPStatus.UNPROCESSABLE_ENTITY.value
-        assert response.error.type == "UnprocessableEntityError"
-        assert response.error.param == "image_url"
+        assert response.code == HTTPStatus.UNPROCESSABLE_ENTITY.value
+        assert response.type == "UnprocessableEntityError"
+        assert response.param == "image_url"
 
     def test_unprocessable_entity_message(self):
         exc = VLLMUnprocessableEntityError("Test error message")
-        response = create_error_response(exc)
+        response = error_info(exc)
 
-        assert response.error.message == "Test error message"
-        assert response.error.code == 422
+        assert response.message == "Test error message"
+        assert response.code == 422

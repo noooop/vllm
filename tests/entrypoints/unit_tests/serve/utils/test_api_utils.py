@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from vllm.entrypoints.generate.base.protocol import StreamOptions
-from vllm.entrypoints.serve.engine.protocol import ErrorInfo, ErrorResponse
+from vllm.entrypoints.serve.engine.protocol import ErrorInfo
 from vllm.entrypoints.serve.utils import api_utils
 from vllm.entrypoints.serve.utils.api_utils import (
     get_max_tokens,
@@ -106,14 +106,16 @@ def test_create_json_response_preserves_custom_status(value):
 
 
 def test_create_json_response_preserves_error_status():
-    error = ErrorResponse(
-        error=ErrorInfo(message="invalid prompt", type="BadRequestError", code=400)
-    )
+    error = {
+        "error": ErrorInfo(
+            message="invalid prompt", type="BadRequestError", code=400
+        ).model_dump()
+    }
 
-    response = api_utils.create_json_response(error)
+    response = api_utils.create_json_response(error, status_code=400)
 
     assert response.status_code == 400
-    assert json.loads(response.body) == error.model_dump()
+    assert json.loads(response.body) == error
 
 
 @pytest.mark.asyncio

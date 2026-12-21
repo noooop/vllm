@@ -21,13 +21,12 @@ from vllm.entrypoints.generate.base.protocol import validate_cache_salt
 from vllm.entrypoints.generate.label_reads import next_token_label_reads
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
 from vllm.entrypoints.serve.engine.protocol import (
-    ErrorResponse,
     OpenAIBaseModel,
     UsageInfo,
 )
 from vllm.entrypoints.serve.engine.serving import BaseServing
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
-from vllm.exceptions import GenerationError
+from vllm.exceptions import VLLMValidationError
 from vllm.inputs import EngineInput, tokens_input
 from vllm.logger import init_logger
 from vllm.sampling_params import SamplingParams
@@ -194,7 +193,7 @@ class ServingGenerativeScoring(BaseServing):
         self,
         request: GenerativeScoringRequest,
         raw_request: Request | None = None,
-    ) -> GenerativeScoringResponse | ErrorResponse:
+    ) -> GenerativeScoringResponse:
         """Create generative scoring for the given request.
 
         Args:
@@ -203,14 +202,11 @@ class ServingGenerativeScoring(BaseServing):
             raw_request: The raw FastAPI request object.
 
         Returns:
-            GenerativeScoringResponse with probabilities for each item, or
-            ErrorResponse if an error occurred.
+            GenerativeScoringResponse with probabilities for each item.
 
         """
         # Check model
-        error_check_ret = await self._check_model(request)  # type: ignore[arg-type]
-        if error_check_ret is not None:
-            return error_check_ret
+        await self._check_model(request)  # type: ignore[arg-type]
 
         # Check if engine is alive
         if self.engine_client.errored:
@@ -220,7 +216,7 @@ class ServingGenerativeScoring(BaseServing):
         # Get tokenizer
         tokenizer = self.renderer.tokenizer
         if tokenizer is None:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "Tokenizer not available. Cannot process generative scoring request."
             )
 
@@ -228,41 +224,33 @@ class ServingGenerativeScoring(BaseServing):
         vocab_size = self.model_config.get_vocab_size()
         for token_id in request.label_token_ids:
             if token_id < 0 or token_id >= vocab_size:
-                return self.create_error_response(
+                raise VLLMValidationError(
                     f"label_token_id {token_id} is out of vocabulary range "
                     f"[0, {vocab_size}). Please provide valid token IDs."
                 )
 
         if len(request.label_token_ids) == 0:
-            return self.create_error_response(
+            raise VLLMValidationError(
                 "label_token_ids must contain at least one token ID."
             )
 
         # Validate items
         if len(request.items) == 0:
-            return self.create_error_response("items must contain at least one item.")
+            raise VLLMValidationError("items must contain at least one item.")
 
         # Note: Mixed item types (string and token list) are validated by
         # Pydantic at request parsing time, so we don't need to check here.
 
-        try:
-            lora_request = self._maybe_get_adapters(request)  # type: ignore[arg-type]
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.exception("Error preparing request components")
-            return self.create_error_response(e)
+        lora_request = self._maybe_get_adapters(request)  # type: ignore[arg-type]
 
         base_id = self._base_request_id(raw_request, default=request.request_id)
         request_id = f"generative-scoring-{base_id}"
         created_time = int(time.time())
 
         # Build prompts for each item
-        try:
-            engine_inputs, prompt_token_counts = await self._build_prompts(
-                request, tokenizer, self.model_config.max_model_len
-            )
-        except (ValueError, TypeError) as e:
-            logger.exception("Error building prompts")
-            return self.create_error_response(e)
+        engine_inputs, prompt_token_counts = await self._build_prompts(
+            request, tokenizer, self.model_config.max_model_len
+        )
 
         # Request label scores by ID so the top-k logprobs limit does not apply.
         sampling_params = SamplingParams(
@@ -299,14 +287,7 @@ class ServingGenerativeScoring(BaseServing):
                 data_parallel_rank=self._get_data_parallel_rank(raw_request),
             )
         except asyncio.CancelledError:
-            return self.create_error_response("Client disconnected")
-        except ValueError as e:
-            return self.create_error_response(e)
-        except GenerationError as e:
-            return self.create_error_response(e)
-        except Exception as e:
-            logger.exception("Error during generation")
-            return self.create_error_response(e)
+            raise VLLMValidationError("Client disconnected") from None
 
         # Process results to extract label token probabilities
         item_results: list[GenerativeScoringItemResult] = []

@@ -6,7 +6,6 @@ import itertools
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from collections.abc import Sequence as GenericSequence
-from http import HTTPStatus
 from typing import Any, Final, cast
 
 from fastapi import Request
@@ -48,16 +47,18 @@ from vllm.entrypoints.openai.chat_completion.stream_processor import (
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
 from vllm.entrypoints.serve.engine.protocol import (
     CompletionTokenUsageInfo,
-    ErrorResponse,
     PromptTokenUsageInfo,
     UsageInfo,
+)
+from vllm.entrypoints.serve.exception_handling.error_response import (
+    streaming_error_json,
 )
 from vllm.entrypoints.serve.utils.api_utils import get_max_tokens, should_include_usage
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
 from vllm.entrypoints.serve.utils.tool_calls_utils import (
     resolve_finish_reason,
 )
-from vllm.exceptions import GenerationError, VLLMValidationError
+from vllm.exceptions import GenerationError, VLLMServerError, VLLMValidationError
 from vllm.inputs import EngineInput, MultiModalPlaceholders
 from vllm.logger import init_logger
 from vllm.logprobs import Logprob
@@ -247,21 +248,17 @@ class OpenAIServingChat(GenerateBaseServing):
         tok_params: TokenizeParams | None = None,
         *,
         skip_mm_cache: bool = False,
-    ) -> tuple[list[ConversationMessage], list[EngineInput]] | ErrorResponse:
+    ) -> tuple[list[ConversationMessage], list[EngineInput]]:
         """Validate the model and preprocess a chat completion request.
 
         Delegates preprocessing logic to OnlineRenderer, adding the
         engine-aware checks (LoRA model validation, engine health).
 
         Returns:
-            A tuple of (conversation, engine_inputs) on success,
-            or an ErrorResponse on failure.
+            A tuple of (conversation, engine_inputs) on success.
 
         """
-        error_check_ret = await self._check_model(request)
-        if error_check_ret is not None:
-            logger.error("Error with model %s", error_check_ret)
-            return error_check_ret
+        await self._check_model(request)
 
         self._preflight(request.n or 1)
 
@@ -273,7 +270,7 @@ class OpenAIServingChat(GenerateBaseServing):
         self,
         request: ChatCompletionRequest,
         raw_request: Request | None = None,
-    ) -> AsyncGenerator[str, None] | ChatCompletionResponse | ErrorResponse:
+    ) -> AsyncGenerator[str, None] | ChatCompletionResponse:
         """Chat Completion API similar to OpenAI's API.
 
         See https://platform.openai.com/docs/api-reference/chat/create
@@ -286,10 +283,8 @@ class OpenAIServingChat(GenerateBaseServing):
         # here rather than on the request model because internal callers
         # (renderers, adapters) construct ChatCompletionRequest directly.
         if not request.messages:
-            return self.create_error_response(
-                VLLMValidationError(
-                    "messages must be a non-empty list.", parameter="messages"
-                )
+            raise VLLMValidationError(
+                "messages must be a non-empty list.", parameter="messages"
             )
         return await self._with_kv_transfer_rejection_cleanup(
             self._create_chat_completion(request, raw_request), request, raw_request
@@ -299,7 +294,7 @@ class OpenAIServingChat(GenerateBaseServing):
         self,
         request: ChatCompletionRequest,
         raw_request: Request | None = None,
-    ) -> AsyncGenerator[str, None] | ChatCompletionResponse | ErrorResponse:
+    ) -> AsyncGenerator[str, None] | ChatCompletionResponse:
         # Streaming response
         tokenizer = self.renderer.tokenizer
         assert tokenizer is not None
@@ -310,9 +305,6 @@ class OpenAIServingChat(GenerateBaseServing):
         if self.parser_cls is not None:
             parser = self._make_parser(request, tokenizer, chat_template_kwargs)
         result = await self.render_chat_request(request)
-        if isinstance(result, ErrorResponse):
-            return result
-
         conversation, engine_inputs = result
 
         request_id = (
@@ -490,16 +482,14 @@ class OpenAIServingChat(GenerateBaseServing):
                 chat_template_kwargs=chat_template_kwargs,
                 mm_token_counts=mm_token_counts,
             ):
-                if isinstance(chunk, ErrorResponse):
-                    data = chunk.model_dump_json()
-                else:
-                    data = chunk.model_dump_json(
-                        exclude_unset=True, exclude_none=not chunk.choices
-                    )
+                data = chunk.model_dump_json(
+                    exclude_unset=True, exclude_none=not chunk.choices
+                )
                 yield f"data: {data}\n\n"
         except Exception as e:
-            logger.exception("Error serializing chat completion stream.")
-            data = self.create_streaming_error_response(e)
+            if not isinstance(e, GenerationError):
+                logger.exception("Error in chat completion stream.")
+            data = streaming_error_json(e, chat=True)
             yield f"data: {data}\n\n"
         yield "data: [DONE]\n\n"
 
@@ -514,8 +504,8 @@ class OpenAIServingChat(GenerateBaseServing):
         request_metadata: RequestResponseMetadata,
         chat_template_kwargs: dict[str, Any] | None = None,
         mm_token_counts: dict[str, int] | None = None,
-    ) -> AsyncGenerator[ChatCompletionStreamResponse | ErrorResponse, None]:
-        """Yield chat chunks or errors without serializing them into SSE frames."""
+    ) -> AsyncGenerator[ChatCompletionStreamResponse, None]:
+        """Yield chat chunks before SSE serialization."""
         created_time = int(time.time())
         chunk_object_type: Final = "chat.completion.chunk"
         first_iteration = True
@@ -535,35 +525,30 @@ class OpenAIServingChat(GenerateBaseServing):
         previous_texts = [""] * num_choices
         first_content_token_ts: float | None = None
 
-        try:
-            if self.parser_cls is not None:
-                if tokenizer is None:
-                    raise ValueError(
-                        "Tokenizer not available when `skip_tokenizer_init=True`"
-                    )
-                processors = [
-                    ChatStreamProcessor(
-                        request,
-                        self._make_parser(request, tokenizer, chat_template_kwargs),
-                        enable_auto_tools=self.enable_auto_tools,
-                        parser_cls=self.parser_cls,
-                    )
-                    for _ in range(num_choices)
-                ]
-            else:
-                processors = [
-                    ChatStreamProcessor(
-                        request,
-                        None,
-                        enable_auto_tools=self.enable_auto_tools,
-                        parser_cls=None,
-                    )
-                    for _ in range(num_choices)
-                ]
-        except Exception as e:
-            logger.exception("Error in parser creation.")
-            yield self.create_error_response(e)
-            return
+        if self.parser_cls is not None:
+            if tokenizer is None:
+                raise ValueError(
+                    "Tokenizer not available when `skip_tokenizer_init=True`"
+                )
+            processors = [
+                ChatStreamProcessor(
+                    request,
+                    self._make_parser(request, tokenizer, chat_template_kwargs),
+                    enable_auto_tools=self.enable_auto_tools,
+                    parser_cls=self.parser_cls,
+                )
+                for _ in range(num_choices)
+            ]
+        else:
+            processors = [
+                ChatStreamProcessor(
+                    request,
+                    None,
+                    enable_auto_tools=self.enable_auto_tools,
+                    parser_cls=None,
+                )
+                for _ in range(num_choices)
+            ]
 
         stream_options = request.stream_options
         include_usage, include_continuous_usage = should_include_usage(
@@ -571,400 +556,385 @@ class OpenAIServingChat(GenerateBaseServing):
         )
 
         last_res: RequestOutput | None = None
-        try:
-            async for res in result_generator:
-                last_res = res
-                if res.prompt_token_ids is not None:
-                    num_prompt_tokens = len(res.prompt_token_ids)
-                    if res.encoder_prompt_token_ids is not None:
-                        num_prompt_tokens += len(res.encoder_prompt_token_ids)
+        async for res in result_generator:
+            last_res = res
+            if res.prompt_token_ids is not None:
+                num_prompt_tokens = len(res.prompt_token_ids)
+                if res.encoder_prompt_token_ids is not None:
+                    num_prompt_tokens += len(res.encoder_prompt_token_ids)
 
-                # We need to do it here, because if there are exceptions in
-                # the result_generator, it needs to be sent as the FIRST
-                # response (by the try...catch).
-                if first_iteration:
-                    num_cached_tokens = res.num_cached_tokens
-                    num_cache_creation_tokens = res.num_cache_creation_tokens
-                    # Send first response for each request.n (index) with
-                    # the role
-                    role = self.get_chat_request_role(request)
+            # We need to do it here, because if there are exceptions in
+            # the result_generator, it needs to be sent as the FIRST
+            # response (by the try...catch).
+            if first_iteration:
+                num_cached_tokens = res.num_cached_tokens
+                num_cache_creation_tokens = res.num_cache_creation_tokens
+                # Send first response for each request.n (index) with
+                # the role
+                role = self.get_chat_request_role(request)
 
-                    # ``res.prompt`` is the rendered chat-templated prompt
-                    prompt_text = res.prompt if request.return_prompt_text else None
+                # ``res.prompt`` is the rendered chat-templated prompt
+                prompt_text = res.prompt if request.return_prompt_text else None
 
-                    # NOTE num_choices defaults to 1 so this usually executes
-                    # once per request
-                    for i in range(num_choices):
-                        choice_data = ChatCompletionResponseStreamChoice(
-                            index=i,
-                            delta=DeltaMessage(
-                                role=role,
-                                content="",
-                            ),
-                            logprobs=None,
-                            finish_reason=None,
-                        )
-
-                        # return prompt_token_ids at the first chunk ever
-                        chunk = ChatCompletionStreamResponse(
-                            id=request_id,
-                            object=chunk_object_type,
-                            created=created_time,
-                            choices=[choice_data],
-                            model=model_name,
-                            prompt_token_ids=(
-                                res.prompt_token_ids
-                                if request.return_token_ids
-                                else None
-                            ),
-                            prompt_text=prompt_text,
-                        )
-
-                        # if continuous usage stats are requested, add it
-                        if include_continuous_usage:
-                            chunk.usage = UsageInfo(
-                                prompt_tokens=num_prompt_tokens,
-                                completion_tokens=0,
-                                total_tokens=num_prompt_tokens,
-                                completion_tokens_details=(
-                                    _make_completion_tokens_details(0)
-                                    if self._include_reasoning_tokens_details
-                                    else None
-                                ),
-                                # Known from the first output, so the first
-                                # chunk's prompt split matches the final one.
-                                prompt_tokens_details=_make_prompt_tokens_details(
-                                    self.enable_prompt_tokens_details,
-                                    num_cached_tokens,
-                                    num_cache_creation_tokens,
-                                    mm_token_counts,
-                                ),
-                            )
-
-                        yield chunk
-
-                    # Send response to echo the input portion of the
-                    # last message
-                    if request.echo:
-                        last_msg_content = get_echo_content(conversation, role)
-                        if last_msg_content:
-                            for i in range(num_choices):
-                                choice_data = ChatCompletionResponseStreamChoice(
-                                    index=i,
-                                    delta=DeltaMessage(content=last_msg_content),
-                                    logprobs=None,
-                                    finish_reason=None,
-                                )
-                                chunk = ChatCompletionStreamResponse(
-                                    id=request_id,
-                                    object=chunk_object_type,
-                                    created=created_time,
-                                    choices=[choice_data],
-                                    model=model_name,
-                                )
-                                if include_continuous_usage:
-                                    chunk.usage = UsageInfo(
-                                        prompt_tokens=num_prompt_tokens,
-                                        completion_tokens=0,
-                                        total_tokens=num_prompt_tokens,
-                                        completion_tokens_details=(
-                                            _make_completion_tokens_details(0)
-                                            if self._include_reasoning_tokens_details
-                                            else None
-                                        ),
-                                    )
-
-                                yield chunk
-                    first_iteration = False
-
-                for output in res.outputs:
-                    i = output.index
-                    processor = processors[i]
-                    parser = processor.parser
-                    if finish_reason_sent[i]:
-                        continue
-
-                    self._raise_if_error(output.finish_reason, request_id)
-
-                    if request.logprobs:
-                        assert output.logprobs is not None, "Did not output logprobs"
-                        logprobs = self._create_chat_logprobs(
-                            token_ids=output.token_ids,
-                            top_logprobs=output.logprobs,
-                            tokenizer=tokenizer,
-                            num_output_top_logprobs=request.top_logprobs,
-                            logprob_token_ids=request.logprob_token_ids,
-                            return_as_token_id=request.return_tokens_as_token_ids,
-                        )
-                    else:
-                        logprobs = None
-
-                    delta_text = output.text
-
-                    if (
-                        not delta_text
-                        and not output.token_ids
-                        and not processor.num_output_tokens
-                        and output.finish_reason is None
-                    ):
-                        # Chunked prefill case, don't return empty chunks
-                        continue
-
-                    delta_message, finish_reason = processor.step(
-                        delta_text,
-                        as_list(output.token_ids),
-                        output.finish_reason,
-                        res.prompt_token_ids,
+                # NOTE num_choices defaults to 1 so this usually executes
+                # once per request
+                for i in range(num_choices):
+                    choice_data = ChatCompletionResponseStreamChoice(
+                        index=i,
+                        delta=DeltaMessage(
+                            role=role,
+                            content="",
+                        ),
+                        logprobs=None,
+                        finish_reason=None,
                     )
 
-                    if (
-                        self.enable_per_request_metrics
-                        and num_choices == 1
-                        and first_content_token_ts is None
-                        and delta_message is not None
-                        and delta_message.content
-                        and res.metrics is not None
-                        and res.metrics.last_token_ts > 0
-                    ):
-                        first_content_token_ts = res.metrics.last_token_ts
-
-                    previous_texts[i] += delta_text
-
-                    if parser is not None and self._include_reasoning_tokens_details:
-                        generated_token_ids[i].extend(output.token_ids)
-                        if include_continuous_usage:
-                            previous_reasoning_tokens[i] = (
-                                parser.count_reasoning_tokens(
-                                    tuple(generated_token_ids[i])
-                                )
-                            )
-
-                    # if the message delta is None (e.g. because it was a
-                    # "control token" for tool calls or the parser otherwise
-                    # wasn't ready to send a token, then
-                    #   get the next token without streaming a chunk
-                    hide_stream_metadata = processor.hide_metadata
-                    if hide_stream_metadata:
-                        logprobs = None
-
-                    if delta_message is None:
-                        # NOTE: If return_token_ids or logprobs are enabled, we
-                        # still need to send a chunk even if delta_message is None
-                        # to ensure all tokens are included in the response
-                        if (
-                            output.finish_reason is None
-                            and logprobs is None
-                            and (not request.return_token_ids or hide_stream_metadata)
-                        ):
-                            continue
-                        delta_message = DeltaMessage()
-
-                    # Log streaming delta if output logging is enabled
-                    if self.enable_log_outputs and self.request_logger:
-                        delta_content_parts = []
-                        if delta_message.content:
-                            delta_content_parts.append(delta_message.content)
-                        if delta_message.reasoning:
-                            reasoning = delta_message.reasoning
-                            delta_content_parts.append(f"[reasoning: {reasoning}]")
-                        if delta_message.tool_calls:
-                            tool_args = "".join(
-                                tc.function.arguments
-                                for tc in delta_message.tool_calls
-                                if tc.function and tc.function.arguments
-                            )
-                            if tool_args:
-                                delta_content_parts.append(f"[tool_calls: {tool_args}]")
-
-                        if delta_content_parts and self.enable_log_deltas:
-                            delta_content = " ".join(delta_content_parts)
-                            self.request_logger.log_outputs(
-                                request_id=request_id,
-                                outputs=delta_content,
-                                output_token_ids=as_list(output.token_ids),
-                                finish_reason=output.finish_reason,
-                                is_streaming=True,
-                                delta=True,
-                            )
-
-                    include_token_ids = (
-                        request.return_token_ids and not hide_stream_metadata
-                    )
-
-                    if output.finish_reason is None:
-                        # Send token-by-token response for each request.n
-                        choice_data = ChatCompletionResponseStreamChoice(
-                            index=i,
-                            delta=delta_message,
-                            logprobs=logprobs,
-                            finish_reason=None,
-                            token_ids=(
-                                as_list(output.token_ids) if include_token_ids else None
-                            ),
-                        )
-
-                    # if the model is finished generating
-                    else:
-                        # Send the finish response for each request.n only once
-                        choice_data = ChatCompletionResponseStreamChoice(
-                            index=i,
-                            delta=delta_message,
-                            logprobs=logprobs,
-                            finish_reason=finish_reason,
-                            stop_reason=output.stop_reason,
-                            token_ids=(
-                                as_list(output.token_ids) if include_token_ids else None
-                            ),
-                            weight_versions=(
-                                output.weight_versions
-                                if request.return_weight_versions
-                                else None
-                            ),
-                        )
-
-                        finish_reason_sent[i] = True
-
+                    # return prompt_token_ids at the first chunk ever
                     chunk = ChatCompletionStreamResponse(
                         id=request_id,
                         object=chunk_object_type,
                         created=created_time,
                         choices=[choice_data],
                         model=model_name,
-                        kv_transfer_params=(
-                            res.kv_transfer_params if finish_reason_sent[i] else None
+                        prompt_token_ids=(
+                            res.prompt_token_ids if request.return_token_ids else None
                         ),
+                        prompt_text=prompt_text,
                     )
-                    # Stamp the fingerprint on terminal chunks only (those with
-                    # finish_reason set). When ``include_usage`` is on, the
-                    # trailing usage chunk below overrides this as the true
-                    # final message.
-                    if (
-                        not include_usage
-                        and self.system_fingerprint is not None
-                        and choice_data.finish_reason is not None
-                    ):
-                        chunk.system_fingerprint = self.system_fingerprint
 
-                    # handle usage stats if requested & if continuous
+                    # if continuous usage stats are requested, add it
                     if include_continuous_usage:
-                        completion_tokens = processor.num_output_tokens
                         chunk.usage = UsageInfo(
                             prompt_tokens=num_prompt_tokens,
-                            completion_tokens=completion_tokens,
-                            total_tokens=num_prompt_tokens + completion_tokens,
+                            completion_tokens=0,
+                            total_tokens=num_prompt_tokens,
                             completion_tokens_details=(
-                                _make_completion_tokens_details(
-                                    previous_reasoning_tokens[i]
-                                )
+                                _make_completion_tokens_details(0)
                                 if self._include_reasoning_tokens_details
                                 else None
+                            ),
+                            # Known from the first output, so the first
+                            # chunk's prompt split matches the final one.
+                            prompt_tokens_details=_make_prompt_tokens_details(
+                                self.enable_prompt_tokens_details,
+                                num_cached_tokens,
+                                num_cache_creation_tokens,
+                                mm_token_counts,
                             ),
                         )
 
                     yield chunk
 
-            if self._include_reasoning_tokens_details and not include_continuous_usage:
-                for i, processor in enumerate(processors):
-                    parser = processor.parser
-                    if parser is not None and generated_token_ids[i]:
+                # Send response to echo the input portion of the
+                # last message
+                if request.echo:
+                    last_msg_content = get_echo_content(conversation, role)
+                    if last_msg_content:
+                        for i in range(num_choices):
+                            choice_data = ChatCompletionResponseStreamChoice(
+                                index=i,
+                                delta=DeltaMessage(content=last_msg_content),
+                                logprobs=None,
+                                finish_reason=None,
+                            )
+                            chunk = ChatCompletionStreamResponse(
+                                id=request_id,
+                                object=chunk_object_type,
+                                created=created_time,
+                                choices=[choice_data],
+                                model=model_name,
+                            )
+                            if include_continuous_usage:
+                                chunk.usage = UsageInfo(
+                                    prompt_tokens=num_prompt_tokens,
+                                    completion_tokens=0,
+                                    total_tokens=num_prompt_tokens,
+                                    completion_tokens_details=(
+                                        _make_completion_tokens_details(0)
+                                        if self._include_reasoning_tokens_details
+                                        else None
+                                    ),
+                                )
+
+                            yield chunk
+                first_iteration = False
+
+            for output in res.outputs:
+                i = output.index
+                processor = processors[i]
+                parser = processor.parser
+                if finish_reason_sent[i]:
+                    continue
+
+                self._raise_if_error(output.finish_reason, request_id)
+
+                if request.logprobs:
+                    assert output.logprobs is not None, "Did not output logprobs"
+                    logprobs = self._create_chat_logprobs(
+                        token_ids=output.token_ids,
+                        top_logprobs=output.logprobs,
+                        tokenizer=tokenizer,
+                        num_output_top_logprobs=request.top_logprobs,
+                        logprob_token_ids=request.logprob_token_ids,
+                        return_as_token_id=request.return_tokens_as_token_ids,
+                    )
+                else:
+                    logprobs = None
+
+                delta_text = output.text
+
+                if (
+                    not delta_text
+                    and not output.token_ids
+                    and not processor.num_output_tokens
+                    and output.finish_reason is None
+                ):
+                    # Chunked prefill case, don't return empty chunks
+                    continue
+
+                delta_message, finish_reason = processor.step(
+                    delta_text,
+                    as_list(output.token_ids),
+                    output.finish_reason,
+                    res.prompt_token_ids,
+                )
+
+                if (
+                    self.enable_per_request_metrics
+                    and num_choices == 1
+                    and first_content_token_ts is None
+                    and delta_message is not None
+                    and delta_message.content
+                    and res.metrics is not None
+                    and res.metrics.last_token_ts > 0
+                ):
+                    first_content_token_ts = res.metrics.last_token_ts
+
+                previous_texts[i] += delta_text
+
+                if parser is not None and self._include_reasoning_tokens_details:
+                    generated_token_ids[i].extend(output.token_ids)
+                    if include_continuous_usage:
                         previous_reasoning_tokens[i] = parser.count_reasoning_tokens(
                             tuple(generated_token_ids[i])
                         )
 
-            # once the final token is handled, if stream_options.include_usage
-            # is sent, send the usage
-            if include_usage:
-                completion_tokens = sum(p.num_output_tokens for p in processors)
-                final_usage = UsageInfo(
-                    prompt_tokens=num_prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    total_tokens=num_prompt_tokens + completion_tokens,
-                    completion_tokens_details=_make_completion_tokens_details(
-                        sum(previous_reasoning_tokens)
+                # if the message delta is None (e.g. because it was a
+                # "control token" for tool calls or the parser otherwise
+                # wasn't ready to send a token, then
+                #   get the next token without streaming a chunk
+                hide_stream_metadata = processor.hide_metadata
+                if hide_stream_metadata:
+                    logprobs = None
+
+                if delta_message is None:
+                    # NOTE: If return_token_ids or logprobs are enabled, we
+                    # still need to send a chunk even if delta_message is None
+                    # to ensure all tokens are included in the response
+                    if (
+                        output.finish_reason is None
+                        and logprobs is None
+                        and (not request.return_token_ids or hide_stream_metadata)
+                    ):
+                        continue
+                    delta_message = DeltaMessage()
+
+                # Log streaming delta if output logging is enabled
+                if self.enable_log_outputs and self.request_logger:
+                    delta_content_parts = []
+                    if delta_message.content:
+                        delta_content_parts.append(delta_message.content)
+                    if delta_message.reasoning:
+                        reasoning = delta_message.reasoning
+                        delta_content_parts.append(f"[reasoning: {reasoning}]")
+                    if delta_message.tool_calls:
+                        tool_args = "".join(
+                            tc.function.arguments
+                            for tc in delta_message.tool_calls
+                            if tc.function and tc.function.arguments
+                        )
+                        if tool_args:
+                            delta_content_parts.append(f"[tool_calls: {tool_args}]")
+
+                    if delta_content_parts and self.enable_log_deltas:
+                        delta_content = " ".join(delta_content_parts)
+                        self.request_logger.log_outputs(
+                            request_id=request_id,
+                            outputs=delta_content,
+                            output_token_ids=as_list(output.token_ids),
+                            finish_reason=output.finish_reason,
+                            is_streaming=True,
+                            delta=True,
+                        )
+
+                include_token_ids = (
+                    request.return_token_ids and not hide_stream_metadata
+                )
+
+                if output.finish_reason is None:
+                    # Send token-by-token response for each request.n
+                    choice_data = ChatCompletionResponseStreamChoice(
+                        index=i,
+                        delta=delta_message,
+                        logprobs=logprobs,
+                        finish_reason=None,
+                        token_ids=(
+                            as_list(output.token_ids) if include_token_ids else None
+                        ),
                     )
-                    if self._include_reasoning_tokens_details
-                    else None,
-                )
-                final_usage.prompt_tokens_details = _make_prompt_tokens_details(
-                    self.enable_prompt_tokens_details,
-                    num_cached_tokens,
-                    num_cache_creation_tokens,
-                    mm_token_counts,
-                )
 
-                # In streaming, metrics ride on this final usage chunk, which is
-                # only emitted when usage reporting is enabled (i.e.
-                # ``stream_options.include_usage=true`` or
-                # ``--enable-force-include-usage``).
-                stream_per_request_metrics: PerRequestMetrics | None = None
-                # See note in chat_completion_full_generator: suppress for n>1.
-                if (request.n or 1) == 1:
-                    if self.enable_per_request_metrics:
-                        last_metrics = (
-                            last_res.metrics if last_res is not None else None
-                        )
-                        stream_per_request_metrics = build_per_request_timing_metrics(
-                            last_metrics,
-                            completion_tokens,
-                            first_content_token_ts=first_content_token_ts,
-                        )
-                    spec_stats = build_spec_decoding_metrics(last_res)
-                    if spec_stats is not None:
-                        if stream_per_request_metrics is None:
-                            stream_per_request_metrics = PerRequestMetrics()
-                        stream_per_request_metrics.speculative_decoding = spec_stats
+                # if the model is finished generating
+                else:
+                    # Send the finish response for each request.n only once
+                    choice_data = ChatCompletionResponseStreamChoice(
+                        index=i,
+                        delta=delta_message,
+                        logprobs=logprobs,
+                        finish_reason=finish_reason,
+                        stop_reason=output.stop_reason,
+                        token_ids=(
+                            as_list(output.token_ids) if include_token_ids else None
+                        ),
+                        weight_versions=(
+                            output.weight_versions
+                            if request.return_weight_versions
+                            else None
+                        ),
+                    )
 
-                final_usage_chunk = ChatCompletionStreamResponse(
+                    finish_reason_sent[i] = True
+
+                chunk = ChatCompletionStreamResponse(
                     id=request_id,
                     object=chunk_object_type,
                     created=created_time,
-                    choices=[],
+                    choices=[choice_data],
                     model=model_name,
-                    usage=final_usage,
-                    system_fingerprint=self.system_fingerprint,
-                    metrics=stream_per_request_metrics,
+                    kv_transfer_params=(
+                        res.kv_transfer_params if finish_reason_sent[i] else None
+                    ),
                 )
-                yield final_usage_chunk
+                # Stamp the fingerprint on terminal chunks only (those with
+                # finish_reason set). When ``include_usage`` is on, the
+                # trailing usage chunk below overrides this as the true
+                # final message.
+                if (
+                    not include_usage
+                    and self.system_fingerprint is not None
+                    and choice_data.finish_reason is not None
+                ):
+                    chunk.system_fingerprint = self.system_fingerprint
 
-            # report to FastAPI middleware aggregate usage across all choices
-            num_completion_tokens = sum(p.num_output_tokens for p in processors)
-            request_metadata.final_usage_info = UsageInfo(
+                # handle usage stats if requested & if continuous
+                if include_continuous_usage:
+                    completion_tokens = processor.num_output_tokens
+                    chunk.usage = UsageInfo(
+                        prompt_tokens=num_prompt_tokens,
+                        completion_tokens=completion_tokens,
+                        total_tokens=num_prompt_tokens + completion_tokens,
+                        completion_tokens_details=(
+                            _make_completion_tokens_details(
+                                previous_reasoning_tokens[i]
+                            )
+                            if self._include_reasoning_tokens_details
+                            else None
+                        ),
+                    )
+
+                yield chunk
+
+        if self._include_reasoning_tokens_details and not include_continuous_usage:
+            for i, processor in enumerate(processors):
+                parser = processor.parser
+                if parser is not None and generated_token_ids[i]:
+                    previous_reasoning_tokens[i] = parser.count_reasoning_tokens(
+                        tuple(generated_token_ids[i])
+                    )
+
+        # once the final token is handled, if stream_options.include_usage
+        # is sent, send the usage
+        if include_usage:
+            completion_tokens = sum(p.num_output_tokens for p in processors)
+            final_usage = UsageInfo(
                 prompt_tokens=num_prompt_tokens,
-                completion_tokens=num_completion_tokens,
-                total_tokens=num_prompt_tokens + num_completion_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=num_prompt_tokens + completion_tokens,
                 completion_tokens_details=_make_completion_tokens_details(
                     sum(previous_reasoning_tokens)
                 )
                 if self._include_reasoning_tokens_details
                 else None,
             )
-
-            # Log complete streaming response if output logging is enabled
-            if self.enable_log_outputs and self.request_logger:
-                # Log the complete response for each choice
-                for i, processor in enumerate(processors):
-                    num_tokens = processor.num_output_tokens
-                    full_text = (
-                        previous_texts[i]
-                        if previous_texts and i < len(previous_texts)
-                        else f"<streaming_complete: {num_tokens} tokens>"
-                    )
-                    self.request_logger.log_outputs(
-                        request_id=request_id,
-                        outputs=full_text,
-                        output_token_ids=None,  # Consider also logging all token IDs
-                        finish_reason="streaming_complete",
-                        is_streaming=True,
-                        delta=False,
-                    )
-
-        except GenerationError as e:
-            yield self.create_error_response(
-                str(e), err_type="InternalServerError", status_code=e.status_code
+            final_usage.prompt_tokens_details = _make_prompt_tokens_details(
+                self.enable_prompt_tokens_details,
+                num_cached_tokens,
+                num_cache_creation_tokens,
+                mm_token_counts,
             )
-        except Exception as e:
-            logger.exception("Error in chat completion stream generator.")
-            yield self.create_error_response(e)
+
+            # In streaming, metrics ride on this final usage chunk, which is
+            # only emitted when usage reporting is enabled (i.e.
+            # ``stream_options.include_usage=true`` or
+            # ``--enable-force-include-usage``).
+            stream_per_request_metrics: PerRequestMetrics | None = None
+            # See note in chat_completion_full_generator: suppress for n>1.
+            if (request.n or 1) == 1:
+                if self.enable_per_request_metrics:
+                    last_metrics = last_res.metrics if last_res is not None else None
+                    stream_per_request_metrics = build_per_request_timing_metrics(
+                        last_metrics,
+                        completion_tokens,
+                        first_content_token_ts=first_content_token_ts,
+                    )
+                spec_stats = build_spec_decoding_metrics(last_res)
+                if spec_stats is not None:
+                    if stream_per_request_metrics is None:
+                        stream_per_request_metrics = PerRequestMetrics()
+                    stream_per_request_metrics.speculative_decoding = spec_stats
+
+            final_usage_chunk = ChatCompletionStreamResponse(
+                id=request_id,
+                object=chunk_object_type,
+                created=created_time,
+                choices=[],
+                model=model_name,
+                usage=final_usage,
+                system_fingerprint=self.system_fingerprint,
+                metrics=stream_per_request_metrics,
+            )
+            yield final_usage_chunk
+
+        # report to FastAPI middleware aggregate usage across all choices
+        num_completion_tokens = sum(p.num_output_tokens for p in processors)
+        request_metadata.final_usage_info = UsageInfo(
+            prompt_tokens=num_prompt_tokens,
+            completion_tokens=num_completion_tokens,
+            total_tokens=num_prompt_tokens + num_completion_tokens,
+            completion_tokens_details=_make_completion_tokens_details(
+                sum(previous_reasoning_tokens)
+            )
+            if self._include_reasoning_tokens_details
+            else None,
+        )
+
+        # Log complete streaming response if output logging is enabled
+        if self.enable_log_outputs and self.request_logger:
+            # Log the complete response for each choice
+            for i, processor in enumerate(processors):
+                num_tokens = processor.num_output_tokens
+                full_text = (
+                    previous_texts[i]
+                    if previous_texts and i < len(previous_texts)
+                    else f"<streaming_complete: {num_tokens} tokens>"
+                )
+                self.request_logger.log_outputs(
+                    request_id=request_id,
+                    outputs=full_text,
+                    output_token_ids=None,  # Consider also logging all token IDs
+                    finish_reason="streaming_complete",
+                    is_streaming=True,
+                    delta=False,
+                )
 
     async def chat_completion_full_generator(
         self,
@@ -977,7 +947,7 @@ class OpenAIServingChat(GenerateBaseServing):
         request_metadata: RequestResponseMetadata,
         parser: Parser | None = None,
         mm_token_counts: dict[str, int] | None = None,
-    ) -> ErrorResponse | ChatCompletionResponse:
+    ) -> ChatCompletionResponse:
         created_time = int(time.time())
         final_res: RequestOutput | None = None
 
@@ -985,14 +955,10 @@ class OpenAIServingChat(GenerateBaseServing):
             async for res in result_generator:
                 final_res = res
         except asyncio.CancelledError:
-            return self.create_error_response("Client disconnected")
+            raise VLLMValidationError("Client disconnected") from None
 
         if final_res is None:
-            return self.create_error_response(
-                "No output received from the engine.",
-                err_type="InternalServerError",
-                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-            )
+            raise VLLMServerError("No output received from the engine.")
 
         choices: list[ChatCompletionResponseChoice] = []
         total_reasoning_tokens = 0

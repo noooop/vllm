@@ -28,7 +28,6 @@ from vllm.entrypoints.openai.chat_completion.protocol import (
 )
 from vllm.entrypoints.openai.chat_completion.serving import OpenAIServingChat
 from vllm.entrypoints.openai.models.serving import OpenAIServingModels
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 from vllm.entrypoints.serve.utils.request_logger import RequestLogger
 from vllm.exceptions import VLLMValidationError
 from vllm.outputs import CompletionOutput, RequestOutput
@@ -115,7 +114,7 @@ async def test_batched_echo_does_not_prepend_user_prompt(serving) -> None:
         request_metadata=RequestResponseMetadata(request_id="req-echo"),
     )
 
-    assert not isinstance(response, ErrorResponse)
+    assert response is not None
     assert response.choices[0].message.content == "ASSISTANT ANSWER"
 
 
@@ -147,7 +146,7 @@ async def test_batched_echo_prepends_matching_assistant_prefix(serving) -> None:
         request_metadata=RequestResponseMetadata(request_id="req-echo-2"),
     )
 
-    assert not isinstance(response, ErrorResponse)
+    assert response is not None
     assert response.choices[0].message.content == "PREFIX ASSISTANT ANSWER"
 
 
@@ -240,7 +239,7 @@ async def test_batched_chat_logs_outputs_when_enabled() -> None:
         )
     )
 
-    assert not isinstance(response, ErrorResponse)
+    assert response is not None
     input_ids = [call.args[0] for call in request_logger.log_inputs.call_args_list]
     assert input_ids == [f"{response.id}_0", f"{response.id}_1"]
     logged = [call.kwargs for call in request_logger.log_outputs.call_args_list]

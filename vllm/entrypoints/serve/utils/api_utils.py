@@ -16,7 +16,6 @@ from starlette.background import BackgroundTask, BackgroundTasks
 
 from vllm.entrypoints.generate.base.protocol import StreamOptions
 from vllm.entrypoints.openai.models.protocol import LoRAModulePath
-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
 from vllm.platforms import current_platform
 
 
@@ -26,9 +25,6 @@ def create_json_response(
     status_code: int = HTTPStatus.OK,
 ) -> Response:
     """Encode models or JSON dictionaries, including native NumPy values."""
-    if isinstance(result, ErrorResponse):
-        return JSONResponse(content=result.model_dump(), status_code=result.error.code)
-
     if isinstance(result, BaseModel):
         content: Any = result.model_dump()
     elif isinstance(result, dict):
@@ -108,7 +104,7 @@ def with_cancellation(handler_func):
     return wrapper
 
 
-_ERROR_REF = {"$ref": "#/components/schemas/ErrorResponse"}
+_ERROR_REF = {"$ref": "#/components/schemas/ErrorBody"}
 
 
 def _sse_event_schema(chunk_ref: dict[str, str]) -> dict[str, Any]:
